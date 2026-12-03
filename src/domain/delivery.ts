@@ -85,23 +85,29 @@ export interface ParsedDelivery {
  * cross-check whatever the AI model claims.
  */
 export function parseDeliveryFromText(rawText: string): ParsedDelivery | null {
-  const match = rawText.match(
-    /(?:entrega|plazo(?:\s+de\s+entrega)?|delivery|lead\s+time)[^\n\r.;]{0,40}?(\d+)\s*(semanas|weeks|semana|week|d[ií]as|days|meses|months|mes|month)\b/i
-  );
-  if (!match) {
-    return null;
-  }
+  const regex =
+    /(?:entrega|plazo(?:\s+de\s+entrega)?|delivery|lead\s+time)[^\n\r.;]{0,40}?(\d+)\s*(semanas|weeks|semana|week|d[ií]as|days|meses|months|mes|month)\b/gi;
+  for (const match of rawText.matchAll(regex)) {
+    // "Plazo de garantía: 12 meses" is a warranty term, not a delivery time:
+    // skip fragments whose keyword-to-value span talks about warranty and
+    // keep looking for a real delivery fragment (battery group F3). The
+    // warranty itself is extracted separately and is unaffected.
+    if (/(?:garant[ií]a|warranty)/i.test(match[0])) {
+      continue;
+    }
 
-  const value = Number.parseInt(match[1], 10);
-  const unit = normalizeDeliveryUnitToken(match[2]);
-  if (unit === null) {
-    return null;
-  }
+    const value = Number.parseInt(match[1], 10);
+    const unit = normalizeDeliveryUnitToken(match[2]);
+    if (unit === null) {
+      continue;
+    }
 
-  const weeks = convertDeliveryToWeeks(value, unit);
-  if (weeks === null) {
-    return null;
-  }
+    const weeks = convertDeliveryToWeeks(value, unit);
+    if (weeks === null) {
+      continue;
+    }
 
-  return { value, unit, weeks };
+    return { value, unit, weeks };
+  }
+  return null;
 }

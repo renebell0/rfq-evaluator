@@ -309,30 +309,77 @@ function mapCurrencyToken(token: string): CurrencyCode | null {
   return null;
 }
 
+/**
+ * Price selection by scored candidates (battery group F2).
+ *
+ * Previously every prefix-format amount ("USD 8.000") was tried before any
+ * suffix-format one ("130000 USD"), so a side amount in an internal note
+ * beat the real offer price. Now prefix and suffix candidates compete in a
+ * single pool scored by their context segment: amounts in internal notes or
+ * quoted separately are discarded, amounts next to a price/offer label
+ * score up, and ties resolve to the first candidate in the document.
+ */
+const PRICE_DISTRACTOR_REGEX =
+  /\b(?:nota\s+interna|se\s+cotiz[oó]\s+aparte|cotizado\s+aparte|por\s+separado|internal\s+note|quoted\s+separately)\b/i;
+const PRICE_LABEL_REGEX = /\b(?:precio|price)\b/i;
+
+function scorePriceSegment(segment: string): { score: number; discarded: boolean } {
+  if (PRICE_DISTRACTOR_REGEX.test(segment)) {
+    return { score: -1000, discarded: true };
+  }
+  let score = 0;
+  if (PRICE_LABEL_REGEX.test(segment)) score += 30;
+  if (OFFER_CONTEXT_REGEX.test(segment)) score += 15;
+  return { score, discarded: false };
+}
+
 function extractPriceAndCurrency(rawText: string): {
   priceAmount: number | null;
   currency: CurrencyCode | null;
 } {
-  const prefixRegex = /(USD|EUR|GBP|US\$|\$|€|£)\s*(\d[\d.,]*)/gi;
-  const suffixRegex = /(\d[\d.,]*)\s*(USD|EUR|GBP|euros?|d[oó]lares|\$|€|£)/gi;
-
-  for (const match of rawText.matchAll(prefixRegex)) {
-    const currency = mapCurrencyToken(match[1]);
-    const amount = parseLocalizedNumber(match[2]);
-    if (currency && amount !== null && amount > 0) {
-      return { priceAmount: amount, currency };
-    }
+  interface Candidate {
+    amount: number;
+    currency: CurrencyCode;
+    index: number;
+    score: number;
+    discarded: boolean;
   }
-
-  for (const match of rawText.matchAll(suffixRegex)) {
-    const amount = parseLocalizedNumber(match[1]);
-    const currency = mapCurrencyToken(match[2]);
-    if (currency && amount !== null && amount > 0) {
-      return { priceAmount: amount, currency };
+  const candidates: Candidate[] = [];
+  const collect = (
+    regex: RegExp,
+    amountOf: (m: RegExpMatchArray) => string,
+    currencyOf: (m: RegExpMatchArray) => string
+  ) => {
+    for (const match of rawText.matchAll(regex)) {
+      const currency = mapCurrencyToken(currencyOf(match));
+      const amount = parseLocalizedNumber(amountOf(match));
+      if (!currency || amount === null || amount <= 0 || match.index === undefined) {
+        continue;
+      }
+      const segment = segmentAround(rawText, match.index);
+      const { score, discarded } = scorePriceSegment(segment.text);
+      candidates.push({ amount, currency, index: match.index, score, discarded });
     }
-  }
+  };
+  collect(
+    /(USD|EUR|GBP|US\$|\$|€|£)\s*(\d[\d.,]*)/gi,
+    (m) => m[2],
+    (m) => m[1]
+  );
+  collect(
+    /(\d[\d.,]*)\s*(USD|EUR|GBP|euros?|d[oó]lares|\$|€|£)/gi,
+    (m) => m[1],
+    (m) => m[2]
+  );
 
-  return { priceAmount: null, currency: null };
+  if (candidates.length === 0) {
+    return { priceAmount: null, currency: null };
+  }
+  const pool = candidates.some((c) => !c.discarded)
+    ? candidates.filter((c) => !c.discarded)
+    : candidates;
+  pool.sort((a, b) => b.score - a.score || a.index - b.index);
+  return { priceAmount: pool[0].amount, currency: pool[0].currency };
 }
 
 function extractWarrantyMonths(rawText: string): number | null {
