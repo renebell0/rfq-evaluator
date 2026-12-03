@@ -1,4 +1,4 @@
-import { Download, FileJson, FileText, RotateCcw } from 'lucide-react';
+import { FileJson, FileText, RotateCcw } from 'lucide-react';
 
 interface HeaderBarProps {
   onExportMarkdown: () => void;
@@ -49,9 +49,6 @@ export function HeaderBar({
           <RotateCcw size={14} />
           Reiniciar base de datos
         </button>
-        <span className="sr-only" aria-hidden="true">
-          <Download size={12} />
-        </span>
       </div>
     </header>
   );
