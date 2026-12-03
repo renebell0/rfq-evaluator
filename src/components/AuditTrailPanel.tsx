@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { History } from 'lucide-react';
 import type { AuditEvent } from '../domain/types.ts';
 
@@ -5,7 +6,14 @@ interface AuditTrailPanelProps {
   events: AuditEvent[];
 }
 
+const AUDIT_BATCH_SIZE = 50;
+
 export function AuditTrailPanel({ events }: AuditTrailPanelProps) {
+  const [visibleLimit, setVisibleLimit] = useState<number>(AUDIT_BATCH_SIZE);
+
+  const visibleEvents = events.slice(0, visibleLimit);
+  const hasMore = visibleLimit < events.length;
+
   return (
     <section className="panel" aria-label="Registro de auditoría cronológico">
       <div className="panel-header">
@@ -14,7 +22,8 @@ export function AuditTrailPanel({ events }: AuditTrailPanelProps) {
           Registro de Auditoría Inmutable
         </h2>
         <span className="panel-subtitle mono-tabular">
-          {events.length} {events.length === 1 ? 'evento' : 'eventos'}
+          {visibleEvents.length} / {events.length}{' '}
+          {events.length === 1 ? 'evento' : 'eventos'}
         </span>
       </div>
 
@@ -24,7 +33,7 @@ export function AuditTrailPanel({ events }: AuditTrailPanelProps) {
             <span className="panel-subtitle">Sin eventos registrados.</span>
           </div>
         ) : (
-          events.map((event) => (
+          visibleEvents.map((event) => (
             <div key={event.id} className="audit-item">
               <div className="audit-top">
                 <span className="audit-type">{event.type}</span>
@@ -38,6 +47,21 @@ export function AuditTrailPanel({ events }: AuditTrailPanelProps) {
           ))
         )}
       </div>
+
+      {hasMore && (
+        <div className="pagination-bar">
+          <span className="mono-tabular">
+            Mostrando {visibleEvents.length} de {events.length} eventos
+          </span>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setVisibleLimit((prev) => prev + AUDIT_BATCH_SIZE)}
+          >
+            Cargar 50 más
+          </button>
+        </div>
+      )}
     </section>
   );
 }

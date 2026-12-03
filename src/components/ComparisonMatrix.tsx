@@ -1,10 +1,29 @@
-import { Fragment, useState } from 'react';
-import { ChevronDown, ChevronRight, ShieldCheck, Table2 } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Search,
+  ShieldCheck,
+  Table2,
+} from 'lucide-react';
 import type { EvaluatedQuote, ValidationStatus } from '../domain/types.ts';
 
 interface ComparisonMatrixProps {
   quotes: EvaluatedQuote[];
 }
+
+type MatrixFilter = 'ALL' | 'COMPARABLE' | 'BLOCKED' | 'DUPLICATE' | 'WITH_GAPS';
+
+const PAGE_SIZE = 50;
+
+const FILTER_OPTIONS: Array<{ value: MatrixFilter; label: string }> = [
+  { value: 'ALL', label: 'Todas' },
+  { value: 'COMPARABLE', label: 'Comparables' },
+  { value: 'WITH_GAPS', label: 'Con faltantes' },
+  { value: 'BLOCKED', label: 'Bloqueadas' },
+  { value: 'DUPLICATE', label: 'Duplicadas' },
+];
 
 function getStatusBadgeClass(status: ValidationStatus): string {
   switch (status) {
@@ -13,9 +32,8 @@ function getStatusBadgeClass(status: ValidationStatus): string {
     case 'VALID_WITH_GAPS':
       return 'status-badge status-valid-gaps';
     case 'NON_COMPARABLE_RATING':
-      return 'status-badge status-non-comparable';
     case 'BELOW_MIN_POWER':
-      return 'status-badge status-below-min';
+      return 'status-badge status-non-comparable';
     case 'INCOMPLETE_DATA':
       return 'status-badge status-incomplete';
     case 'DUPLICATE_EXCLUDED':
@@ -49,8 +67,59 @@ function formatPower(quote: EvaluatedQuote): string {
   return `${quote.extracted.powerValue.toLocaleString('en-US')} ${quote.extracted.powerUnit} ${quote.extracted.ratingRegime}`;
 }
 
+function matchesFilter(quote: EvaluatedQuote, filter: MatrixFilter): boolean {
+  switch (filter) {
+    case 'ALL':
+      return true;
+    case 'COMPARABLE':
+      return quote.isComparable;
+    case 'BLOCKED':
+      return !quote.isComparable && quote.status !== 'DUPLICATE_EXCLUDED';
+    case 'DUPLICATE':
+      return quote.status === 'DUPLICATE_EXCLUDED';
+    case 'WITH_GAPS':
+      return quote.gaps.length > 0 && quote.status !== 'DUPLICATE_EXCLUDED';
+  }
+}
+
 export function ComparisonMatrix({ quotes }: ComparisonMatrixProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<MatrixFilter>('ALL');
+  const [page, setPage] = useState<number>(1);
+
+  const filteredQuotes = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return quotes.filter((quote) => {
+      if (!matchesFilter(quote, statusFilter)) {
+        return false;
+      }
+      if (!query) {
+        return true;
+      }
+      const haystack = [
+        quote.label,
+        quote.extracted.supplierName ?? '',
+        quote.extracted.modelName ?? '',
+        quote.extracted.quoteCode ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [quotes, searchQuery, statusFilter]);
+
+  const totalCount = filteredQuotes.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, statusFilter, quotes.length]);
+
+  const safePage = Math.min(page, totalPages);
+  const startIndex = (safePage - 1) * PAGE_SIZE;
+  const endIndex = Math.min(startIndex + PAGE_SIZE, totalCount);
+  const visibleQuotes = filteredQuotes.slice(startIndex, endIndex);
 
   const toggleRow = (id: string) => {
     setExpandedIds((prev) => ({
@@ -71,6 +140,35 @@ export function ComparisonMatrix({ quotes }: ComparisonMatrixProps) {
         </span>
       </div>
 
+      <div className="filter-toolbar">
+        <div className="filter-search-wrap">
+          <Search size={14} className="filter-search-icon" />
+          <input
+            type="search"
+            className="input filter-search-input"
+            placeholder="Buscar proveedor, modelo, código o etiqueta..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            aria-label="Buscar cotizaciones"
+          />
+        </div>
+
+        <div className="filter-pills" role="group" aria-label="Filtrar por estado">
+          {FILTER_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={`filter-pill-btn ${
+                statusFilter === option.value ? 'is-active' : ''
+              }`}
+              onClick={() => setStatusFilter(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="table-scroll">
         <table className="rfq-table">
           <thead>
@@ -86,167 +184,191 @@ export function ComparisonMatrix({ quotes }: ComparisonMatrixProps) {
             </tr>
           </thead>
           <tbody>
-            {quotes.map((quote) => {
-              const isExpanded = Boolean(expandedIds[quote.id]);
-              const isDuplicate = quote.status === 'DUPLICATE_EXCLUDED';
-              return (
-                <Fragment key={quote.id}>
-                  <tr
-                    className={`rfq-row ${isExpanded ? 'rfq-row-expanded' : ''} ${
-                      isDuplicate ? 'rfq-row-duplicate' : ''
-                    }`}
-                    onClick={() => toggleRow(quote.id)}
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        toggleRow(quote.id);
-                      }
-                    }}
-                    aria-expanded={isExpanded}
-                  >
-                    <td>
-                      {isExpanded ? (
-                        <ChevronDown size={15} color="#475569" />
-                      ) : (
-                        <ChevronRight size={15} color="#64748b" />
-                      )}
-                    </td>
-                    <td className="align-right mono-tabular">
-                      {quote.rank !== null ? `#${quote.rank}` : '—'}
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 600, color: '#0f172a' }}>
-                        {quote.label}
-                      </div>
-                      <div style={{ fontSize: '12px', color: '#475569' }}>
-                        {quote.extracted.supplierName ?? 'Proveedor no especificado'}
-                        {quote.extracted.modelName ? ` · ${quote.extracted.modelName}` : ''}
-                      </div>
-                    </td>
-                    <td className="align-right mono-tabular">
-                      {formatPower(quote)}
-                    </td>
-                    <td className="align-right mono-tabular">
-                      {formatOriginalPrice(quote)}
-                    </td>
-                    <td className="align-right mono-tabular" style={{ fontWeight: 600 }}>
-                      {isDuplicate ? (
-                        <span style={{ color: '#64748b', fontWeight: 500 }}>
-                          Excluida
-                        </span>
-                      ) : quote.isComparable ? (
-                        formatUsd(quote.normalizedUsd)
-                      ) : (
-                        <span
-                          style={{ color: '#64748b', fontWeight: 400 }}
-                          title="Excluida del ranking por bloqueo técnico ISO 8528"
-                        >
-                          {quote.normalizedUsd !== null
-                            ? `(${formatUsd(quote.normalizedUsd)})`
-                            : '—'}
-                        </span>
-                      )}
-                    </td>
-                    <td>
-                      <span className={getStatusBadgeClass(quote.status)}>
-                        {quote.status}
-                      </span>
-                    </td>
-                    <td>
-                      {quote.gaps.length === 0 ? (
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            fontSize: '12px',
-                            color: '#166534',
-                          }}
-                        >
-                          <ShieldCheck size={13} />
-                          Sin faltantes
-                        </span>
-                      ) : (
-                        <ul className="gap-list">
-                          {quote.gaps.map((gap, index) => (
-                            <li key={`${quote.id}-gap-${index}`}>{gap}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </td>
-                  </tr>
-
-                  {isExpanded && (
-                    <tr className="rfq-detail-row">
-                      <td colSpan={8}>
-                        <div className="rfq-detail-box">
-                          <div>
-                            <div className="param-label">
-                              Cita textual literal (sourceExcerpt)
-                            </div>
-                            <pre className="excerpt-quote">
-                              {quote.extracted.sourceExcerpt || 'Sin extracto disponible.'}
-                            </pre>
-                            <div
-                              style={{
-                                marginTop: '8px',
-                                fontSize: '12px',
-                                color: '#475569',
-                              }}
-                            >
-                              <strong>Dictamen del motor:</strong> {quote.statusReason}
-                            </div>
-                          </div>
-
-                          <div className="meta-kv-list">
-                            <div className="meta-kv-item">
-                              <span className="meta-kv-key">Método de extracción</span>
-                              <span className="method-badge">{quote.extractionMethod}</span>
-                            </div>
-                            <div className="meta-kv-item">
-                              <span className="meta-kv-key">Huella SHA-256</span>
-                              <span
-                                className="meta-kv-val"
-                                title={quote.canonicalHash}
-                              >
-                                {quote.canonicalHash.slice(0, 16)}…
-                              </span>
-                            </div>
-                            <div className="meta-kv-item">
-                              <span className="meta-kv-key">Garantía / Entrega</span>
-                              <span className="meta-kv-val">
-                                {quote.extracted.warrantyMonths !== null
-                                  ? `${quote.extracted.warrantyMonths} meses`
-                                  : 'No especificada'}{' '}
-                                ·{' '}
-                                {quote.extracted.deliveryWeeks !== null
-                                  ? `${quote.extracted.deliveryWeeks} sem`
-                                  : 'Entrega N/D'}
-                              </span>
-                            </div>
-                            <div className="meta-kv-item">
-                              <span className="meta-kv-key">Referencia de duplicado</span>
-                              <span className="meta-kv-val">
-                                {quote.duplicateOfId
-                                  ? `${quote.duplicateOfLabel ?? quote.duplicateOfId} (${quote.duplicateOfId})`
-                                  : 'Original (sin duplicado previo)'}
-                              </span>
-                            </div>
-                            <div className="meta-kv-item">
-                              <span className="meta-kv-key">Recibida</span>
-                              <span className="meta-kv-val">{quote.receivedAt}</span>
-                            </div>
-                          </div>
+            {visibleQuotes.length === 0 ? (
+              <tr>
+                <td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '24px' }}>
+                  No hay cotizaciones que coincidan con el filtro actual.
+                </td>
+              </tr>
+            ) : (
+              visibleQuotes.map((quote) => {
+                const isExpanded = Boolean(expandedIds[quote.id]);
+                const isDuplicate = quote.status === 'DUPLICATE_EXCLUDED';
+                return (
+                  <Fragment key={quote.id}>
+                    <tr
+                      className={`rfq-row ${isExpanded ? 'rfq-row-expanded' : ''} ${
+                        isDuplicate ? 'rfq-row-duplicate' : ''
+                      }`}
+                      onClick={() => toggleRow(quote.id)}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleRow(quote.id);
+                        }
+                      }}
+                      aria-expanded={isExpanded}
+                    >
+                      <td>
+                        {isExpanded ? (
+                          <ChevronDown size={15} color="#475569" />
+                        ) : (
+                          <ChevronRight size={15} color="#64748b" />
+                        )}
+                      </td>
+                      <td className="align-right mono-tabular">
+                        {quote.rank !== null ? `#${quote.rank}` : '—'}
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 600, color: '#0f172a' }}>
+                          {quote.label}
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#475569' }}>
+                          {quote.extracted.supplierName ?? 'Proveedor no especificado'}
+                          {quote.extracted.modelName ? ` · ${quote.extracted.modelName}` : ''}
                         </div>
                       </td>
+                      <td className="align-right mono-tabular">
+                        {formatPower(quote)}
+                      </td>
+                      <td className="align-right mono-tabular">
+                        {formatOriginalPrice(quote)}
+                      </td>
+                      <td className="align-right mono-tabular" style={{ fontWeight: 600 }}>
+                        {isDuplicate ? 'Excluida' : formatUsd(quote.normalizedUsd)}
+                      </td>
+                      <td>
+                        <span className={getStatusBadgeClass(quote.status)}>
+                          {quote.status}
+                        </span>
+                      </td>
+                      <td>
+                        {quote.gaps.length === 0 ? (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '12px',
+                              color: '#166534',
+                            }}
+                          >
+                            <ShieldCheck size={13} />
+                            Sin faltantes
+                          </span>
+                        ) : (
+                          <ul className="gap-list">
+                            {quote.gaps.map((gap, index) => (
+                              <li key={`${quote.id}-gap-${index}`}>{gap}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </td>
                     </tr>
-                  )}
-                </Fragment>
-              );
-            })}
+
+                    {isExpanded && (
+                      <tr className="rfq-detail-row">
+                        <td colSpan={8}>
+                          <div className="rfq-detail-box">
+                            <div>
+                              <div className="param-label">
+                                Cita textual literal (sourceExcerpt)
+                              </div>
+                              <pre className="excerpt-quote">
+                                {quote.extracted.sourceExcerpt || 'Sin extracto disponible.'}
+                              </pre>
+                              <div
+                                style={{
+                                  marginTop: '8px',
+                                  fontSize: '12px',
+                                  color: '#475569',
+                                }}
+                              >
+                                <strong>Dictamen del motor:</strong> {quote.statusReason}
+                              </div>
+                            </div>
+
+                            <div className="meta-kv-list">
+                              <div className="meta-kv-item">
+                                <span className="meta-kv-key">Método de extracción</span>
+                                <span className="method-badge">{quote.extractionMethod}</span>
+                              </div>
+                              <div className="meta-kv-item">
+                                <span className="meta-kv-key">Huella SHA-256</span>
+                                <span
+                                  className="meta-kv-val"
+                                  title={quote.canonicalHash}
+                                >
+                                  {quote.canonicalHash.slice(0, 16)}…
+                                </span>
+                              </div>
+                              <div className="meta-kv-item">
+                                <span className="meta-kv-key">Garantía / Entrega</span>
+                                <span className="meta-kv-val">
+                                  {quote.extracted.warrantyMonths !== null
+                                    ? `${quote.extracted.warrantyMonths} meses`
+                                    : 'No especificada'}{' '}
+                                  ·{' '}
+                                  {quote.extracted.deliveryWeeks !== null
+                                    ? `${quote.extracted.deliveryWeeks} sem`
+                                    : 'Entrega N/D'}
+                                </span>
+                              </div>
+                              <div className="meta-kv-item">
+                                <span className="meta-kv-key">Referencia de duplicado</span>
+                                <span className="meta-kv-val">
+                                  {quote.duplicateOfId
+                                    ? `${quote.duplicateOfLabel ?? quote.duplicateOfId} (${quote.duplicateOfId})`
+                                    : 'Original (sin duplicado previo)'}
+                                </span>
+                              </div>
+                              <div className="meta-kv-item">
+                                <span className="meta-kv-key">Recibida</span>
+                                <span className="meta-kv-val">{quote.receivedAt}</span>
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })
+            )}
           </tbody>
         </table>
+      </div>
+
+      <div className="pagination-bar">
+        <span className="mono-tabular">
+          {totalCount === 0
+            ? 'Mostrando 0 de 0'
+            : `Mostrando ${startIndex + 1}–${endIndex} de ${totalCount}`}
+        </span>
+        <div className="pagination-controls">
+          <button
+            type="button"
+            className="btn"
+            disabled={safePage <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            <ChevronLeft size={14} />
+            Anterior
+          </button>
+          <span className="mono-tabular">
+            Página {safePage} / {totalPages}
+          </span>
+          <button
+            type="button"
+            className="btn"
+            disabled={safePage >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+          >
+            Siguiente
+            <ChevronRight size={14} />
+          </button>
+        </div>
       </div>
     </section>
   );

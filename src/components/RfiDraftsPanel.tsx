@@ -1,5 +1,13 @@
-import { useState } from 'react';
-import { Check, Copy, Lock, MailWarning } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Lock,
+  MailWarning,
+  Search,
+} from 'lucide-react';
 import type { RfiDraft } from '../domain/types.ts';
 
 interface RfiDraftsPanelProps {
@@ -8,12 +16,41 @@ interface RfiDraftsPanelProps {
   onCopyDraft: (draft: RfiDraft) => Promise<void>;
 }
 
+const RFI_PAGE_SIZE = 15;
+
 export function RfiDraftsPanel({
   drafts,
   onEditDraft,
   onCopyDraft,
 }: RfiDraftsPanelProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+
+  const filteredDrafts = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) {
+      return drafts;
+    }
+    return drafts.filter(
+      (draft) =>
+        draft.supplierName.toLowerCase().includes(query) ||
+        draft.supplierLabel.toLowerCase().includes(query) ||
+        draft.subject.toLowerCase().includes(query),
+    );
+  }, [drafts, searchQuery]);
+
+  const totalCount = filteredDrafts.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / RFI_PAGE_SIZE));
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, drafts.length]);
+
+  const safePage = Math.min(page, totalPages);
+  const startIndex = (safePage - 1) * RFI_PAGE_SIZE;
+  const endIndex = Math.min(startIndex + RFI_PAGE_SIZE, totalCount);
+  const visibleDrafts = filteredDrafts.slice(startIndex, endIndex);
 
   const handleCopy = async (draft: RfiDraft) => {
     await onCopyDraft(draft);
@@ -30,19 +67,39 @@ export function RfiDraftsPanel({
           <MailWarning size={14} />
           Borradores RFI (Human-in-the-Loop)
         </h2>
-        <span className="panel-subtitle">
+        <span className="panel-subtitle mono-tabular">
           {drafts.length} {drafts.length === 1 ? 'borrador activo' : 'borradores activos'}
         </span>
       </div>
+
+      {drafts.length > 0 && (
+        <div className="filter-toolbar">
+          <div className="filter-search-wrap" style={{ maxWidth: '100%' }}>
+            <Search size={14} className="filter-search-icon" />
+            <input
+              type="search"
+              className="input filter-search-input"
+              placeholder="Buscar borrador RFI por proveedor o etiqueta..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="Buscar borradores RFI"
+            />
+          </div>
+        </div>
+      )}
 
       <div className="panel-body">
         {drafts.length === 0 ? (
           <div className="notice-bar">
             No se requieren solicitudes de aclaración (RFI) para las ofertas actuales.
           </div>
+        ) : visibleDrafts.length === 0 ? (
+          <div className="notice-bar">
+            Ningún borrador RFI coincide con "{searchQuery}".
+          </div>
         ) : (
           <div className="rfi-list">
-            {drafts.map((draft) => (
+            {visibleDrafts.map((draft) => (
               <article key={draft.id} className="rfi-card">
                 <div className="rfi-card-header">
                   <div>
@@ -129,6 +186,37 @@ export function RfiDraftsPanel({
           </div>
         )}
       </div>
+
+      {totalCount > RFI_PAGE_SIZE && (
+        <div className="pagination-bar">
+          <span className="mono-tabular">
+            Mostrando {startIndex + 1}–{endIndex} de {totalCount}
+          </span>
+          <div className="pagination-controls">
+            <button
+              type="button"
+              className="btn"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft size={14} />
+              Anterior
+            </button>
+            <span className="mono-tabular">
+              {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              className="btn"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              Siguiente
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

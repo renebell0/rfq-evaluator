@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuditTrailPanel } from './components/AuditTrailPanel.tsx';
 import { ComparisonMatrix } from './components/ComparisonMatrix.tsx';
-import { ConfirmDialog } from './components/ConfirmDialog.tsx';
 import { HeaderBar } from './components/HeaderBar.tsx';
-import { QuoteInputForm } from './components/QuoteInputForm.tsx';
+import {
+  QuoteInputForm,
+  type BatchInputItem,
+} from './components/QuoteInputForm.tsx';
 import { RfiDraftsPanel } from './components/RfiDraftsPanel.tsx';
 import { RfqParametersBar } from './components/RfqParametersBar.tsx';
 import { BASE_CASE_QUOTES } from './domain/baseCase.ts';
@@ -19,18 +21,15 @@ import {
   type RfqParameters,
 } from './domain/types.ts';
 import {
+  ingestQuotesBatch,
   ingestQuoteText,
   type IngestibleQuoteRecord,
 } from './services/quoteIngestion.ts';
-
-const STORAGE_KEY = 'rfq-evaluator-state-v1';
-
-interface PersistedState {
-  records: IngestibleQuoteRecord[];
-  params: RfqParameters;
-  rfiDrafts: RfiDraft[];
-  auditLog: AuditEvent[];
-}
+import {
+  clearAppState,
+  createDebouncedStateSaver,
+  loadAppState,
+} from './services/storage.ts';
 
 function createAuditEvent(
   type: AuditEvent['type'],
@@ -59,32 +58,6 @@ async function buildBaseCaseRecords(): Promise<IngestibleQuoteRecord[]> {
       canonicalHash: await computeCanonicalHash(input.rawText),
     })),
   );
-}
-
-function loadPersistedState(): PersistedState | null {
-  try {
-    const raw = globalThis.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return null;
-    }
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    if (
-      !Array.isArray(parsed.records) ||
-      !parsed.params ||
-      !Array.isArray(parsed.rfiDrafts) ||
-      !Array.isArray(parsed.auditLog)
-    ) {
-      return null;
-    }
-    return {
-      records: parsed.records,
-      params: parsed.params,
-      rfiDrafts: parsed.rfiDrafts,
-      auditLog: parsed.auditLog,
-    };
-  } catch {
-    return null;
-  }
 }
 
 function triggerFileDownload(filename: string, content: string, mimeType: string) {
@@ -121,11 +94,16 @@ export default function App() {
   const [auditLog, setAuditLog] = useState<AuditEvent[]>([]);
   const [isReady, setIsReady] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [resetDialogOpen, setResetDialogOpen] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{
+    processed: number;
+    total: number;
+  } | null>(null);
   const [lastNotice, setLastNotice] = useState<{
     kind: 'info' | 'warn' | 'valid';
     text: string;
   } | null>(null);
+
+  const debouncedSaverRef = useRef(createDebouncedStateSaver(300));
 
   const initializeBaseCase = useCallback(async (reasonLabel: string) => {
     const baseRecords = await buildBaseCaseRecords();
@@ -148,16 +126,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const persisted = loadPersistedState();
-    if (persisted && persisted.records.length > 0) {
-      setRecords(persisted.records);
-      setParams(persisted.params);
-      setRfiDraftOverrides(persisted.rfiDrafts);
-      setAuditLog(persisted.auditLog);
-      setIsReady(true);
-      return;
-    }
-    void initializeBaseCase('Carga inicial del caso base (A, B, C, A2)');
+    let cancelled = false;
+    void (async () => {
+      const persisted = await loadAppState();
+      if (cancelled) {
+        return;
+      }
+      if (persisted && persisted.records.length > 0) {
+        setRecords(persisted.records);
+        setParams(persisted.params);
+        setRfiDraftOverrides(persisted.rfiDrafts);
+        setAuditLog(persisted.auditLog);
+        setIsReady(true);
+        return;
+      }
+      await initializeBaseCase('Carga inicial del caso base (A, B, C, A2)');
+    })();
+
+    return () => {
+      cancelled = true;
+      debouncedSaverRef.current.cancelPending();
+    };
   }, [initializeBaseCase]);
 
   const evaluatedQuotes = useMemo(
@@ -174,17 +163,12 @@ export default function App() {
     if (!isReady) {
       return;
     }
-    try {
-      const state: PersistedState = {
-        records,
-        params,
-        rfiDrafts,
-        auditLog,
-      };
-      globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage quota errors cleanly
-    }
+    debouncedSaverRef.current.scheduleSave({
+      records,
+      params,
+      rfiDrafts,
+      auditLog,
+    });
   }, [isReady, records, params, rfiDrafts, auditLog]);
 
   const nextDefaultLabel = useMemo(() => {
@@ -253,6 +237,62 @@ export default function App() {
       }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmitBatch = async (
+    items: BatchInputItem[],
+    sourceDescription: string,
+  ) => {
+    if (items.length === 0) {
+      return;
+    }
+    setIsSubmitting(true);
+    setBatchProgress({ processed: 0, total: items.length });
+
+    try {
+      const baseTime = Date.now();
+      const startIndex = records.length;
+      const batchItems = items.map((item, idx) => ({
+        id: `quote-${baseTime}-${idx}`,
+        label: item.label?.trim() || `Oferta #${startIndex + idx + 1}`,
+        rawText: item.rawText,
+        receivedAt: new Date(baseTime + idx).toISOString(),
+      }));
+
+      const summary = await ingestQuotesBatch(batchItems, records, {
+        onProgress: (processed, total) => {
+          setBatchProgress({ processed, total });
+        },
+      });
+
+      setRecords((prev) => [...prev, ...summary.results]);
+
+      const newEvents: AuditEvent[] = [
+        createAuditEvent(
+          'QUOTE_INGESTED',
+          `Lote procesado (${sourceDescription}): ${summary.ingestedCount} nuevas, ${summary.duplicateCount} duplicadas`,
+          `AI_EDGE: ${summary.aiEdgeCount} · LOCAL_FALLBACK: ${summary.localFallbackCount}`,
+        ),
+      ];
+
+      if (summary.duplicateCount > 0) {
+        newEvents.push(
+          createAuditEvent(
+            'DUPLICATE_DETECTED',
+            `${summary.duplicateCount} duplicados excluidos automáticamente en el lote ($0 IA)`,
+          ),
+        );
+      }
+
+      setAuditLog((prev) => [...newEvents, ...prev]);
+      setLastNotice({
+        kind: summary.duplicateCount > 0 ? 'info' : 'valid',
+        text: `Lote completado: ${summary.ingestedCount} cotizaciones nuevas evaluadas y ${summary.duplicateCount} duplicadas excluidas.`,
+      });
+    } finally {
+      setIsSubmitting(false);
+      setBatchProgress(null);
     }
   };
 
@@ -339,14 +379,12 @@ export default function App() {
     );
   };
 
-  const handleConfirmResetBaseCase = () => {
-    try {
-      globalThis.localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // Ignore
-    }
-    setResetDialogOpen(false);
-    void initializeBaseCase('Restauración limpia al caso base (A, B, C, A2)');
+  const handleResetBaseCase = () => {
+    debouncedSaverRef.current.cancelPending();
+    void (async () => {
+      await clearAppState();
+      await initializeBaseCase('Restauración limpia al caso base (A, B, C, A2)');
+    })();
   };
 
   if (!isReady) {
@@ -367,13 +405,22 @@ export default function App() {
         <HeaderBar
           onExportMarkdown={handleExportMarkdown}
           onExportJson={handleExportJson}
-          onResetBaseCase={() => setResetDialogOpen(true)}
+          onResetBaseCase={handleResetBaseCase}
         />
 
         <RfqParametersBar
           params={params}
           quotes={evaluatedQuotes}
           onParamsChange={handleParamsChange}
+        />
+
+        <QuoteInputForm
+          nextDefaultLabel={nextDefaultLabel}
+          isSubmitting={isSubmitting}
+          batchProgress={batchProgress}
+          lastNotice={lastNotice}
+          onSubmitQuote={handleSubmitQuote}
+          onSubmitBatch={handleSubmitBatch}
         />
 
         <ComparisonMatrix quotes={evaluatedQuotes} />
@@ -387,23 +434,6 @@ export default function App() {
 
           <AuditTrailPanel events={auditLog} />
         </div>
-
-        <QuoteInputForm
-          nextDefaultLabel={nextDefaultLabel}
-          isSubmitting={isSubmitting}
-          lastNotice={lastNotice}
-          onSubmitQuote={handleSubmitQuote}
-        />
-
-        <ConfirmDialog
-          open={resetDialogOpen}
-          title="Restaurar caso base (A, B, C, A2)"
-          description="Esta acción descartará las cotizaciones añadidas manualmente, las ediciones de parámetros o borradores RFI y el historial actual, restaurando la licitación base."
-          confirmLabel="Confirmar restauración"
-          cancelLabel="Cancelar"
-          onConfirm={handleConfirmResetBaseCase}
-          onCancel={() => setResetDialogOpen(false)}
-        />
       </main>
     </div>
   );
