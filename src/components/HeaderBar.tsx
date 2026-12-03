@@ -44,10 +44,10 @@ export function HeaderBar({
           type="button"
           className="btn btn-subtle"
           onClick={onResetBaseCase}
-          title="Reiniciar estado al caso base (A, B, C, A2)"
+          title="Reiniciar base de datos (versión limpia o caso base de ejemplo)"
         >
           <RotateCcw size={14} />
-          Restaurar caso base
+          Reiniciar base de datos
         </button>
         <span className="sr-only" aria-hidden="true">
           <Download size={12} />

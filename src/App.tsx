@@ -108,6 +108,7 @@ export default function App() {
   const [isReady, setIsReady] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetMode, setResetMode] = useState<'CLEAN' | 'BASE_CASE'>('CLEAN');
   const [fxStatus, setFxStatus] = useState<FxStatus>('MANUAL');
   const [fxSourceDate, setFxSourceDate] = useState<string | null>(null);
   const [fxSyncing, setFxSyncing] = useState(false);
@@ -208,6 +209,30 @@ export default function App() {
     [syncFxRates],
   );
 
+  const initializeCleanWorkspace = useCallback(
+    async (reasonLabel: string, shouldSyncFx: boolean) => {
+      const initialAudit = [
+        createAuditEvent(
+          'BASE_LOADED',
+          reasonLabel,
+          'Base de datos limpia (0 cotizaciones).',
+        ),
+      ];
+
+      setRecords([]);
+      setParams(DEFAULT_RFQ_PARAMETERS);
+      setRfiDraftOverrides([]);
+      setAuditLog(initialAudit);
+      setLastNotice(null);
+      setIsReady(true);
+
+      if (shouldSyncFx) {
+        void syncFxRates();
+      }
+    },
+    [syncFxRates],
+  );
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -215,7 +240,7 @@ export default function App() {
       if (cancelled) {
         return;
       }
-      if (persisted && persisted.records.length > 0) {
+      if (persisted) {
         setRecords(persisted.records);
         setParams(persisted.params);
         setRfiDraftOverrides(persisted.rfiDrafts);
@@ -475,15 +500,23 @@ export default function App() {
     );
   };
 
-  const handleConfirmResetBaseCase = () => {
+  const handleConfirmReset = () => {
+    const selectedMode = resetMode;
     setResetConfirmOpen(false);
     debouncedSaverRef.current.cancelPending();
     void (async () => {
       await clearAppState();
-      await initializeBaseCase(
-        'Restauración limpia al caso base (A, B, C, A2)',
-        true,
-      );
+      if (selectedMode === 'CLEAN') {
+        await initializeCleanWorkspace(
+          'Reinicio a versión limpia (0 cotizaciones)',
+          true,
+        );
+      } else {
+        await initializeBaseCase(
+          'Restauración al caso base de ejemplo (A, B, C, A2)',
+          true,
+        );
+      }
     })();
   };
 
@@ -542,13 +575,59 @@ export default function App() {
 
       <ConfirmDialog
         open={resetConfirmOpen}
-        title="Restaurar caso base"
+        title="Reiniciar base de datos"
         description="¡Atención! Esta acción eliminará permanentemente todas las cotizaciones ingresadas, ediciones de parámetros, borradores RFI y la bitácora de auditoría almacenada en IndexedDB sin posibilidad de recuperación."
-        confirmLabel="Sí, restaurar caso base"
+        confirmLabel={
+          resetMode === 'CLEAN'
+            ? 'Sí, iniciar versión limpia'
+            : 'Sí, cargar caso base'
+        }
         cancelLabel="Cancelar"
-        onConfirm={handleConfirmResetBaseCase}
+        onConfirm={handleConfirmReset}
         onCancel={() => setResetConfirmOpen(false)}
-      />
+      >
+        <div className="reset-options" role="radiogroup" aria-label="Modo de reinicio">
+          <label
+            className={`reset-option-card ${resetMode === 'CLEAN' ? 'active' : ''}`}
+          >
+            <input
+              type="radio"
+              name="reset-mode"
+              value="CLEAN"
+              checked={resetMode === 'CLEAN'}
+              onChange={() => setResetMode('CLEAN')}
+            />
+            <div>
+              <div className="reset-option-title">
+                Versión limpia (0 cotizaciones)
+              </div>
+              <div className="reset-option-desc">
+                Inicia una licitación real desde cero sin datos de demostración.
+              </div>
+            </div>
+          </label>
+
+          <label
+            className={`reset-option-card ${resetMode === 'BASE_CASE' ? 'active' : ''}`}
+          >
+            <input
+              type="radio"
+              name="reset-mode"
+              value="BASE_CASE"
+              checked={resetMode === 'BASE_CASE'}
+              onChange={() => setResetMode('BASE_CASE')}
+            />
+            <div>
+              <div className="reset-option-title">
+                Caso base de ejemplo (A, B, C, A2)
+              </div>
+              <div className="reset-option-desc">
+                Carga las 4 cotizaciones de prueba ISO 8528 para demostración.
+              </div>
+            </div>
+          </label>
+        </div>
+      </ConfirmDialog>
     </div>
   );
 }

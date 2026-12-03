@@ -970,3 +970,41 @@ body {
   background-color: var(--accent-ink);
   transition: width 0.15s ease;
 }
+
+.reset-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reset-option-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-page);
+  cursor: pointer;
+}
+
+.reset-option-card.active {
+  border-color: var(--text-primary);
+  background-color: var(--bg-surface);
+}
+
+.reset-option-card input[type='radio'] {
+  margin-top: 3px;
+}
+
+.reset-option-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.reset-option-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
