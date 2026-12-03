@@ -1,11 +1,23 @@
 import { useState } from 'react';
-import { Lock, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import {
+  AlertTriangle,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+  SlidersHorizontal,
+} from 'lucide-react';
 import type { EvaluatedQuote, RfqParameters } from '../domain/types.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+
+export type FxStatus = 'LIVE' | 'MANUAL' | 'ERROR';
 
 interface RfqParametersBarProps {
   params: RfqParameters;
   quotes: EvaluatedQuote[];
+  fxStatus: FxStatus;
+  fxSourceDate: string | null;
+  fxSyncing: boolean;
+  onSyncFx: () => Promise<void>;
   onParamsChange: (nextParams: RfqParameters) => void;
 }
 
@@ -22,6 +34,10 @@ function formatUsd(value: number | null): string {
 export function RfqParametersBar({
   params,
   quotes,
+  fxStatus,
+  fxSourceDate,
+  fxSyncing,
+  onSyncFx,
   onParamsChange,
 }: RfqParametersBarProps) {
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -78,6 +94,13 @@ export function RfqParametersBar({
     setEditModalOpen(false);
   };
 
+  const fxBadgeText =
+    fxStatus === 'LIVE'
+      ? `BCE · ${fxSourceDate ?? 'hoy'}`
+      : fxStatus === 'MANUAL'
+        ? 'Manual'
+        : 'Sin sincronizar';
+
   return (
     <section className="panel" aria-label="Resumen ejecutivo y reglas RFQ">
       <div className="panel-header">
@@ -130,23 +153,61 @@ export function RfqParametersBar({
             Potencia mín: <strong>≥ {params.minPowerKw.toLocaleString('en-US')} kW COP</strong>
           </span>
           <span className="governance-item mono-tabular">
-            1 EUR = <strong>{params.eurToUsdRate.toFixed(2)} USD</strong>
+            1 EUR = <strong>{params.eurToUsdRate.toFixed(4)} USD</strong>
           </span>
           <span className="governance-item mono-tabular">
-            1 GBP = <strong>{params.gbpToUsdRate.toFixed(2)} USD</strong>
+            1 GBP = <strong>{params.gbpToUsdRate.toFixed(4)} USD</strong>
+          </span>
+          <span
+            className={`status-badge ${
+              fxStatus === 'LIVE'
+                ? 'status-valid'
+                : fxStatus === 'MANUAL'
+                  ? 'status-duplicate'
+                  : 'status-valid-gaps'
+            }`}
+            title="Fuente y fecha del tipo de cambio aplicado"
+          >
+            FX: {fxBadgeText}
           </span>
         </div>
 
-        <button
-          type="button"
-          className="btn"
-          onClick={openEditor}
-          title="Editar parámetros críticos con confirmación obligatoria"
-        >
-          <Lock size={13} />
-          Modificar parámetros
-        </button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+          <button
+            type="button"
+            className="btn"
+            disabled={fxSyncing}
+            onClick={() => void onSyncFx()}
+            title="Consultar tasas oficiales del Banco Central Europeo vía /api/fx"
+          >
+            <RefreshCw size={13} />
+            {fxSyncing ? 'Sincronizando FX...' : 'Sincronizar FX (BCE)'}
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            onClick={openEditor}
+            title="Editar parámetros críticos con confirmación obligatoria"
+          >
+            <Lock size={13} />
+            Modificar parámetros
+          </button>
+        </div>
       </div>
+
+      {fxStatus === 'ERROR' && (
+        <div
+          className="notice-bar notice-bar-warn"
+          style={{ margin: '10px 16px 12px' }}
+          role="alert"
+        >
+          <AlertTriangle size={14} />
+          <span>
+            No se pudo verificar tasa FX en vivo; usando tasa base/manual — verifique antes de adjudicar para evitar pérdidas cambiarias
+          </span>
+        </div>
+      )}
 
       <ConfirmDialog
         open={editModalOpen}
@@ -176,7 +237,7 @@ export function RfqParametersBar({
             <input
               type="number"
               min={0.01}
-              step={0.01}
+              step={0.0001}
               className="input input-mono"
               value={draftEurRate}
               onChange={(e) => setDraftEurRate(e.target.value)}
@@ -188,7 +249,7 @@ export function RfqParametersBar({
             <input
               type="number"
               min={0.01}
-              step={0.01}
+              step={0.0001}
               className="input input-mono"
               value={draftGbpRate}
               onChange={(e) => setDraftGbpRate(e.target.value)}

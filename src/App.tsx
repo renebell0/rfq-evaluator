@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuditTrailPanel } from './components/AuditTrailPanel.tsx';
 import { ComparisonMatrix } from './components/ComparisonMatrix.tsx';
+import { ConfirmDialog } from './components/ConfirmDialog.tsx';
 import { HeaderBar } from './components/HeaderBar.tsx';
 import {
   QuoteInputForm,
   type BatchInputItem,
 } from './components/QuoteInputForm.tsx';
 import { RfiDraftsPanel } from './components/RfiDraftsPanel.tsx';
-import { RfqParametersBar } from './components/RfqParametersBar.tsx';
+import {
+  RfqParametersBar,
+  type FxStatus,
+} from './components/RfqParametersBar.tsx';
 import { BASE_CASE_QUOTES } from './domain/baseCase.ts';
 import { evaluateQuotes } from './domain/evaluator.ts';
 import { exportToJson, exportToMarkdown } from './domain/exporters.ts';
@@ -30,6 +34,15 @@ import {
   createDebouncedStateSaver,
   loadAppState,
 } from './services/storage.ts';
+
+interface FxApiResponse {
+  ok?: boolean;
+  source?: string;
+  eurToUsdRate?: number | null;
+  gbpToUsdRate?: number | null;
+  date?: string | null;
+  error?: string;
+}
 
 function createAuditEvent(
   type: AuditEvent['type'],
@@ -94,6 +107,10 @@ export default function App() {
   const [auditLog, setAuditLog] = useState<AuditEvent[]>([]);
   const [isReady, setIsReady] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [fxStatus, setFxStatus] = useState<FxStatus>('MANUAL');
+  const [fxSourceDate, setFxSourceDate] = useState<string | null>(null);
+  const [fxSyncing, setFxSyncing] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
     processed: number;
     total: number;
@@ -105,25 +122,91 @@ export default function App() {
 
   const debouncedSaverRef = useRef(createDebouncedStateSaver(300));
 
-  const initializeBaseCase = useCallback(async (reasonLabel: string) => {
-    const baseRecords = await buildBaseCaseRecords();
-    const initialQuotes = evaluateQuotes(baseRecords, DEFAULT_RFQ_PARAMETERS);
-    const initialDrafts = generateRfiDrafts(initialQuotes);
-    const initialAudit = [
-      createAuditEvent(
-        'BASE_LOADED',
-        reasonLabel,
-        `${baseRecords.length} cotizaciones precargadas (A, B, C, A2).`,
-      ),
-    ];
+  const syncFxRates = useCallback(async () => {
+    setFxSyncing(true);
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 6000);
 
-    setRecords(baseRecords);
-    setParams(DEFAULT_RFQ_PARAMETERS);
-    setRfiDraftOverrides(initialDrafts);
-    setAuditLog(initialAudit);
-    setLastNotice(null);
-    setIsReady(true);
+    try {
+      const response = await fetch('/api/fx', {
+        method: 'GET',
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        setFxStatus('ERROR');
+        setFxSourceDate(null);
+        return;
+      }
+
+      const data = (await response.json()) as FxApiResponse;
+      if (
+        data.ok === true &&
+        typeof data.eurToUsdRate === 'number' &&
+        Number.isFinite(data.eurToUsdRate) &&
+        data.eurToUsdRate > 0 &&
+        typeof data.gbpToUsdRate === 'number' &&
+        Number.isFinite(data.gbpToUsdRate) &&
+        data.gbpToUsdRate > 0
+      ) {
+        const nextEur = data.eurToUsdRate;
+        const nextGbp = data.gbpToUsdRate;
+        const dateStr = data.date ?? new Date().toISOString().slice(0, 10);
+        const sourceLabel = data.source ?? 'BCE / Frankfurter';
+
+        setParams((prev) => ({
+          ...prev,
+          eurToUsdRate: nextEur,
+          gbpToUsdRate: nextGbp,
+        }));
+        setFxStatus('LIVE');
+        setFxSourceDate(dateStr);
+        setAuditLog((prev) => [
+          createAuditEvent(
+            'PARAMS_UPDATED',
+            `Tasas FX sincronizadas (${sourceLabel} · ${dateStr}): EUR/USD ${nextEur.toFixed(4)}, GBP/USD ${nextGbp.toFixed(4)}`,
+          ),
+          ...prev,
+        ]);
+      } else {
+        setFxStatus('ERROR');
+        setFxSourceDate(null);
+      }
+    } catch {
+      setFxStatus('ERROR');
+      setFxSourceDate(null);
+    } finally {
+      globalThis.clearTimeout(timeoutId);
+      setFxSyncing(false);
+    }
   }, []);
+
+  const initializeBaseCase = useCallback(
+    async (reasonLabel: string, shouldSyncFx: boolean) => {
+      const baseRecords = await buildBaseCaseRecords();
+      const initialQuotes = evaluateQuotes(baseRecords, DEFAULT_RFQ_PARAMETERS);
+      const initialDrafts = generateRfiDrafts(initialQuotes);
+      const initialAudit = [
+        createAuditEvent(
+          'BASE_LOADED',
+          reasonLabel,
+          `${baseRecords.length} cotizaciones precargadas (A, B, C, A2).`,
+        ),
+      ];
+
+      setRecords(baseRecords);
+      setParams(DEFAULT_RFQ_PARAMETERS);
+      setRfiDraftOverrides(initialDrafts);
+      setAuditLog(initialAudit);
+      setLastNotice(null);
+      setIsReady(true);
+
+      if (shouldSyncFx) {
+        void syncFxRates();
+      }
+    },
+    [syncFxRates],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -138,16 +221,27 @@ export default function App() {
         setRfiDraftOverrides(persisted.rfiDrafts);
         setAuditLog(persisted.auditLog);
         setIsReady(true);
+
+        const hasRecentManualOverride = persisted.auditLog.some(
+          (evt) =>
+            evt.type === 'PARAMS_UPDATED' &&
+            evt.summary.includes('Parámetros actualizados manualmente'),
+        );
+        if (!hasRecentManualOverride) {
+          void syncFxRates();
+        } else {
+          setFxStatus('MANUAL');
+        }
         return;
       }
-      await initializeBaseCase('Carga inicial del caso base (A, B, C, A2)');
+      await initializeBaseCase('Carga inicial del caso base (A, B, C, A2)', true);
     })();
 
     return () => {
       cancelled = true;
       debouncedSaverRef.current.cancelPending();
     };
-  }, [initializeBaseCase]);
+  }, [initializeBaseCase, syncFxRates]);
 
   const evaluatedQuotes = useMemo(
     () => evaluateQuotes(records, params),
@@ -179,10 +273,12 @@ export default function App() {
 
   const handleParamsChange = (nextParams: RfqParameters) => {
     setParams(nextParams);
+    setFxStatus('MANUAL');
+    setFxSourceDate(null);
     setAuditLog((prev) => [
       createAuditEvent(
         'PARAMS_UPDATED',
-        `Parámetros actualizados: mín ${nextParams.minPowerKw} kW COP, EUR/USD ${nextParams.eurToUsdRate}, GBP/USD ${nextParams.gbpToUsdRate}`,
+        `Parámetros actualizados manualmente: mín ${nextParams.minPowerKw} kW COP, EUR/USD ${nextParams.eurToUsdRate}, GBP/USD ${nextParams.gbpToUsdRate}`,
       ),
       ...prev,
     ]);
@@ -379,11 +475,15 @@ export default function App() {
     );
   };
 
-  const handleResetBaseCase = () => {
+  const handleConfirmResetBaseCase = () => {
+    setResetConfirmOpen(false);
     debouncedSaverRef.current.cancelPending();
     void (async () => {
       await clearAppState();
-      await initializeBaseCase('Restauración limpia al caso base (A, B, C, A2)');
+      await initializeBaseCase(
+        'Restauración limpia al caso base (A, B, C, A2)',
+        true,
+      );
     })();
   };
 
@@ -405,22 +505,17 @@ export default function App() {
         <HeaderBar
           onExportMarkdown={handleExportMarkdown}
           onExportJson={handleExportJson}
-          onResetBaseCase={handleResetBaseCase}
+          onResetBaseCase={() => setResetConfirmOpen(true)}
         />
 
         <RfqParametersBar
           params={params}
           quotes={evaluatedQuotes}
+          fxStatus={fxStatus}
+          fxSourceDate={fxSourceDate}
+          fxSyncing={fxSyncing}
+          onSyncFx={syncFxRates}
           onParamsChange={handleParamsChange}
-        />
-
-        <QuoteInputForm
-          nextDefaultLabel={nextDefaultLabel}
-          isSubmitting={isSubmitting}
-          batchProgress={batchProgress}
-          lastNotice={lastNotice}
-          onSubmitQuote={handleSubmitQuote}
-          onSubmitBatch={handleSubmitBatch}
         />
 
         <ComparisonMatrix quotes={evaluatedQuotes} />
@@ -434,7 +529,26 @@ export default function App() {
 
           <AuditTrailPanel events={auditLog} />
         </div>
+
+        <QuoteInputForm
+          nextDefaultLabel={nextDefaultLabel}
+          isSubmitting={isSubmitting}
+          batchProgress={batchProgress}
+          lastNotice={lastNotice}
+          onSubmitQuote={handleSubmitQuote}
+          onSubmitBatch={handleSubmitBatch}
+        />
       </main>
+
+      <ConfirmDialog
+        open={resetConfirmOpen}
+        title="Restaurar caso base"
+        description="¡Atención! Esta acción eliminará permanentemente todas las cotizaciones ingresadas, ediciones de parámetros, borradores RFI y la bitácora de auditoría almacenada en IndexedDB sin posibilidad de recuperación."
+        confirmLabel="Sí, restaurar caso base"
+        cancelLabel="Cancelar"
+        onConfirm={handleConfirmResetBaseCase}
+        onCancel={() => setResetConfirmOpen(false)}
+      />
     </div>
   );
 }

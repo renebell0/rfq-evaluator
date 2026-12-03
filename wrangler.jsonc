@@ -2,5 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "rfq-evaluator",
   "compatibility_date": "2025-05-01",
-  "pages_build_output_dir": "./dist"
+  "pages_build_output_dir": "./dist",
+  "ai": {
+    "binding": "AI"
+  }
 }
