@@ -1,3 +1,4 @@
+import { parseDeliveryFromText } from './delivery.ts';
 import type {
   CurrencyCode,
   ExtractedQuoteData,
@@ -170,26 +171,9 @@ function extractWarrantyMonths(rawText: string): number | null {
 }
 
 function extractDeliveryWeeks(rawText: string): number | null {
-  const match = rawText.match(
-    /(?:entrega|plazo(?:\s+de\s+entrega)?|delivery|lead\s+time)[^\n\r.;]{0,40}?(\d+)\s*(semanas|weeks|semana|week|d[ií]as|days|meses|months)\b/i
-  );
-  if (!match) {
-    return null;
-  }
-
-  const value = Number.parseInt(match[1], 10);
-  if (!Number.isFinite(value) || value <= 0) {
-    return null;
-  }
-
-  const unit = match[2].toLowerCase();
-  if (unit.startsWith('día') || unit.startsWith('dia') || unit.startsWith('day')) {
-    return Math.ceil(value / 7);
-  }
-  if (unit.startsWith('mes') || unit.startsWith('month')) {
-    return value * 4;
-  }
-  return value;
+  // Shared deterministic logic (src/domain/delivery.ts): the same module the
+  // AI edge function uses to cross-check the model's raw delivery claim.
+  return parseDeliveryFromText(rawText)?.weeks ?? null;
 }
 
 function extractLabeledField(rawText: string, pattern: RegExp): string | null {
