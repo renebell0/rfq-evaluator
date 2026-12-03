@@ -1,0 +1,58 @@
+import { Download, FileJson, FileText, RotateCcw } from 'lucide-react';
+
+interface HeaderBarProps {
+  onExportMarkdown: () => void;
+  onExportJson: () => void;
+  onResetBaseCase: () => void;
+}
+
+export function HeaderBar({
+  onExportMarkdown,
+  onExportJson,
+  onResetBaseCase,
+}: HeaderBarProps) {
+  return (
+    <header className="header-bar">
+      <div className="header-brand">
+        <span className="header-eyebrow">BACK-OFFICE FINANCIERO · NORMA ISO 8528</span>
+        <h1 className="header-title">Matriz de Adjudicación Técnica y Comercial</h1>
+        <p className="header-subtitle">
+          Evaluador RFQ · Generadores ISO 8528 · Motor Determinista + Trazabilidad SHA-256
+        </p>
+      </div>
+
+      <div className="header-actions">
+        <button
+          type="button"
+          className="btn"
+          onClick={onExportMarkdown}
+          title="Exportar reporte completo en Markdown (.md)"
+        >
+          <FileText size={14} />
+          Exportar .md
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={onExportJson}
+          title="Exportar datos estructurados y auditoría en JSON (.json)"
+        >
+          <FileJson size={14} />
+          Exportar .json
+        </button>
+        <button
+          type="button"
+          className="btn btn-subtle"
+          onClick={onResetBaseCase}
+          title="Reiniciar estado al caso base (A, B, C, A2)"
+        >
+          <RotateCcw size={14} />
+          Restaurar caso base
+        </button>
+        <span className="sr-only" aria-hidden="true">
+          <Download size={12} />
+        </span>
+      </div>
+    </header>
+  );
+}
