@@ -1,5 +1,7 @@
 # Evaluador RFQ · Generadores ISO 8528
 
+**Demo en vivo (Cloudflare Pages):** https://rfq-evaluator.pages.dev/
+
 Aplicación de evaluación técnico-comercial para cotizaciones de grupos electrógenos bajo norma **ISO 8528**, diseñada con arquitectura híbrida de **extracción asistida por IA en el Edge** y **motor de evaluación 100% determinista**.
 
 ---
