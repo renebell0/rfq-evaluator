@@ -54,48 +54,179 @@ function stripEmailSubjectLines(rawText: string): string {
     .join('\n');
 }
 
-function extractPower(rawText: string): {
-  powerValue: number | null;
-  powerUnit: PowerUnit | null;
-} {
+/**
+ * Power/regime selection by scored candidates (fix I-2).
+ *
+ * Previously the parser took the FIRST power and the FIRST regime token in
+ * the document, so a quote that opens by citing the tender requirement
+ * ("se solicita 1.200 kW COP") or a negation ("no es PRP, es COP") was
+ * extracted wrong. Now every candidate is scored by its context segment:
+ * offer/label/price context scores up, requirement context discards, and
+ * ties resolve to the first candidate (previous behaviour, no regressions
+ * on well-behaved texts). The regime is read from the winning power's
+ * segment first, so power and regime are chosen together.
+ */
+const REQUIREMENT_CONTEXT_REGEX =
+  /\b(?:se\s+solicita|licitaci[oó]n|requisito|m[ií]nimo|al\s+menos|su\s+rfq|se\s+requiere|required|minimum\s+requirement)\b/i;
+const OFFER_CONTEXT_REGEX =
+  /\b(?:ofrecemos|oferta|cotizamos|cotizaci[oó]n|nuestro|nuestra|proponemos|suministramos|we\s+offer|we\s+can\s+supply|rated\s+at)\b/i;
+const LABEL_CONTEXT_REGEX =
+  /(?:potencia|power|output|equipo|modelo|model|grupo\s+electr[oó]geno)\s*(?:nominal\s*)?:/i;
+const PRICE_CONTEXT_REGEX =
+  /(?:\bUSD\b|\bEUR\b|\bGBP\b|€|\$|£|\bprecio\b|\bprice\b)/i;
+
+interface TextSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+function segmentAround(text: string, index: number): TextSegment {
+  let start = 0;
+  let end = text.length;
+  const before = text.slice(0, index);
+  for (const sep of ['\n', ';']) {
+    const pos = before.lastIndexOf(sep);
+    if (pos >= 0) start = Math.max(start, pos + 1);
+  }
+  const dotSpace = before.lastIndexOf('. ');
+  if (dotSpace >= 0) start = Math.max(start, dotSpace + 2);
+
+  const after = text.slice(index);
+  for (const sep of ['\n', ';']) {
+    const pos = after.indexOf(sep);
+    if (pos >= 0) end = Math.min(end, index + pos);
+  }
+  const dotSpaceAfter = after.indexOf('. ');
+  if (dotSpaceAfter >= 0) end = Math.min(end, index + dotSpaceAfter);
+
+  return { start, end, text: text.slice(start, end) };
+}
+
+function paragraphAround(text: string, index: number): string {
+  const blocks = text.split(/\n\s*\n/);
+  let offset = 0;
+  for (const block of blocks) {
+    if (index >= offset && index <= offset + block.length) {
+      return block;
+    }
+    offset += block.length + 1;
+  }
+  return text;
+}
+
+function scorePowerSegment(segment: string): { score: number; discarded: boolean } {
+  if (REQUIREMENT_CONTEXT_REGEX.test(segment)) {
+    return { score: -1000, discarded: true };
+  }
+  let score = 0;
+  if (LABEL_CONTEXT_REGEX.test(segment)) score += 30;
+  if (PRICE_CONTEXT_REGEX.test(segment)) score += 30;
+  if (OFFER_CONTEXT_REGEX.test(segment)) score += 15;
+  if (/[A-Z]{2,}-[A-Z0-9][A-Z0-9-]*/.test(segment)) score += 10;
+  return { score, discarded: false };
+}
+
+interface PowerSelection {
+  powerValue: number;
+  powerUnit: PowerUnit;
+  segmentText: string;
+  paragraphText: string;
+  sourceText: string;
+}
+
+function selectPower(rawText: string): PowerSelection | null {
   const bodyText = stripEmailSubjectLines(rawText);
   const regex = /(\d[\d.,]*)\s*(kVA|kW)\b/gi;
   const bodyMatches = Array.from(bodyText.matchAll(regex));
-  const matches =
-    bodyMatches.length > 0 ? bodyMatches : Array.from(rawText.matchAll(regex));
-  if (matches.length === 0) {
-    return { powerValue: null, powerUnit: null };
-  }
+  const useBody = bodyMatches.length > 0;
+  const sourceText = useBody ? bodyText : rawText;
+  const matches = useBody ? bodyMatches : Array.from(rawText.matchAll(regex));
 
+  interface Candidate extends PowerSelection {
+    index: number;
+    score: number;
+    discarded: boolean;
+  }
+  const candidates: Candidate[] = [];
   for (const match of matches) {
     const value = parseLocalizedNumber(match[1]);
-    if (value !== null && value > 0) {
-      const unitRaw = match[2].toLowerCase();
-      const powerUnit: PowerUnit = unitRaw === 'kva' ? 'kVA' : 'kW';
-      return { powerValue: value, powerUnit };
+    if (value === null || value <= 0 || match.index === undefined) {
+      continue;
+    }
+    const segment = segmentAround(sourceText, match.index);
+    const { score, discarded } = scorePowerSegment(segment.text);
+    const unitRaw = match[2].toLowerCase();
+    candidates.push({
+      powerValue: value,
+      powerUnit: unitRaw === 'kva' ? 'kVA' : 'kW',
+      segmentText: segment.text,
+      paragraphText: paragraphAround(sourceText, match.index),
+      sourceText,
+      index: match.index,
+      score,
+      discarded,
+    });
+  }
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  const pool = candidates.some((c) => !c.discarded)
+    ? candidates.filter((c) => !c.discarded)
+    : candidates;
+  pool.sort((a, b) => b.score - a.score || a.index - b.index);
+  return pool[0];
+}
+
+function pickExplicitRegime(text: string): PowerRatingRegime | null {
+  const tokens = Array.from(text.matchAll(/\b(COP|PRP|ESP|LTP)\b/gi));
+  if (tokens.length === 0) {
+    return null;
+  }
+  const nonNegated = tokens.filter((token) => {
+    const idx = token.index ?? 0;
+    const before = text.slice(Math.max(0, idx - 26), idx).trimEnd();
+    return !/\b(?:no\s+es|no\s+corresponde\s+a|not)$/i.test(before);
+  });
+  const chosen =
+    nonNegated.length > 0 ? nonNegated[0] : tokens[tokens.length - 1];
+  return (chosen[1].toUpperCase() as PowerRatingRegime) ?? null;
+}
+
+function extractRatingRegime(
+  selection: PowerSelection | null,
+  rawText: string
+): PowerRatingRegime {
+  if (selection) {
+    // Regime is chosen together with the winning power: its segment first,
+    // then its paragraph, before looking at the whole document.
+    for (const scope of [selection.segmentText, selection.paragraphText]) {
+      const regime = pickExplicitRegime(scope);
+      if (regime) {
+        return regime;
+      }
     }
   }
 
-  return { powerValue: null, powerUnit: null };
-}
-
-function extractRatingRegime(rawText: string): PowerRatingRegime {
-  const explicitMatch = rawText.match(/\b(COP|PRP|ESP|LTP)\b/i);
-  if (explicitMatch) {
-    return explicitMatch[1].toUpperCase() as PowerRatingRegime;
-  }
-
-  if (/\b(?:continuous\s+operating\s+power|potencia\s+continua|r[ée]gimen\s+continuo)\b/i.test(rawText)) {
+  const documentText = selection?.sourceText ?? stripEmailSubjectLines(rawText);
+  if (/\b(?:continuous\s+operating\s+power|potencia\s+continua|r[ée]gimen\s+continuo)\b/i.test(documentText)) {
     return 'COP';
   }
-  if (/\b(?:prime\s+(?:running\s+)?power|potencia\s+prime|r[ée]gimen\s+prime)\b/i.test(rawText)) {
+  if (/\b(?:prime\s+(?:running\s+)?power|potencia\s+prime|r[ée]gimen\s+prime)\b/i.test(documentText)) {
     return 'PRP';
   }
-  if (/\b(?:emergency\s+standby\s+power|standby\s+power|potencia\s+standby|emergencia)\b/i.test(rawText)) {
+  if (/\b(?:emergency\s+standby\s+power|standby\s+power|potencia\s+standby|emergencia)\b/i.test(documentText)) {
     return 'ESP';
   }
-  if (/\b(?:limited\s+time\s+(?:running\s+)?power)\b/i.test(rawText)) {
+  if (/\b(?:limited\s+time\s+(?:running\s+)?power)\b/i.test(documentText)) {
     return 'LTP';
+  }
+
+  // Last resort: first explicit token in the document (previous behaviour).
+  const regime = pickExplicitRegime(documentText);
+  if (regime) {
+    return regime;
   }
 
   return 'UNKNOWN';
@@ -218,8 +349,10 @@ function extractSourceExcerpt(rawText: string): string {
  * Deterministic local parser for supplier quotes without AI dependencies.
  */
 export function extractQuoteLocally(rawText: string): ExtractedQuoteData {
-  const { powerValue, powerUnit } = extractPower(rawText);
-  const ratingRegime = extractRatingRegime(rawText);
+  const powerSelection = selectPower(rawText);
+  const powerValue = powerSelection?.powerValue ?? null;
+  const powerUnit = powerSelection?.powerUnit ?? null;
+  const ratingRegime = extractRatingRegime(powerSelection, rawText);
   const { priceAmount, currency } = extractPriceAndCurrency(rawText);
   const warrantyMonths = extractWarrantyMonths(rawText);
   const deliveryWeeks = extractDeliveryWeeks(rawText);
