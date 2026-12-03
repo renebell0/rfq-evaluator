@@ -65,6 +65,13 @@ function stripEmailSubjectLines(rawText: string): string {
  * ties resolve to the first candidate (previous behaviour, no regressions
  * on well-behaved texts). The regime is read from the winning power's
  * segment first, so power and regime are chosen together.
+ *
+ * Refinement (manual UI test): a segment can MIX both signals in a single
+ * sentence separated only by commas ("…se solicitan 1.200 kW como mínimo,
+ * les ofrecemos… 1.350 kW…"). Discarding the whole segment threw the real
+ * offer away with the requirement and the fallback picked the requirement.
+ * Mixed segments are therefore resolved per candidate — its own comma
+ * clause first, then proximity to the nearest cue (see scorePowerCandidate).
  */
 const REQUIREMENT_CONTEXT_REGEX =
   /\b(?:se\s+solicita|licitaci[oó]n|requisito|m[ií]nimo|al\s+menos|su\s+rfq|se\s+requiere|required|minimum\s+requirement)\b/i;
@@ -115,16 +122,97 @@ function paragraphAround(text: string, index: number): string {
   return text;
 }
 
-function scorePowerSegment(segment: string): { score: number; discarded: boolean } {
-  if (REQUIREMENT_CONTEXT_REGEX.test(segment)) {
-    return { score: -1000, discarded: true };
-  }
+function powerBonusScore(segment: string): number {
   let score = 0;
   if (LABEL_CONTEXT_REGEX.test(segment)) score += 30;
   if (PRICE_CONTEXT_REGEX.test(segment)) score += 30;
   if (OFFER_CONTEXT_REGEX.test(segment)) score += 15;
   if (/[A-Z]{2,}-[A-Z0-9][A-Z0-9-]*/.test(segment)) score += 10;
-  return { score, discarded: false };
+  return score;
+}
+
+const REQUIREMENT_CUE_REGEX_G = new RegExp(REQUIREMENT_CONTEXT_REGEX.source, 'gi');
+const OFFER_CUE_REGEX_G = new RegExp(OFFER_CONTEXT_REGEX.source, 'gi');
+
+/**
+ * The comma-delimited clause of `segment` containing the span [start, end].
+ * Boundaries are searched OUTSIDE the span, so a comma inside the span
+ * itself (the thousands separator in "1,200 kW") does not split the clause.
+ */
+function clauseAround(segment: string, start: number, end: number): string {
+  const left = start > 0 ? segment.lastIndexOf(',', start - 1) : -1;
+  const right = segment.indexOf(',', end);
+  return segment.slice(left + 1, right >= 0 ? right : segment.length);
+}
+
+/** Distance from the span [start, end] to the nearest match of `cue`. */
+function nearestCueDistance(
+  segment: string,
+  start: number,
+  end: number,
+  cue: RegExp
+): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (const match of segment.matchAll(cue)) {
+    const cueStart = match.index ?? 0;
+    const cueEnd = cueStart + match[0].length;
+    const distance =
+      cueEnd <= start ? start - cueEnd : cueStart >= end ? cueStart - end : 0;
+    if (distance < best) {
+      best = distance;
+    }
+  }
+  return best;
+}
+
+/**
+ * Scores one power candidate by its context segment.
+ *
+ * A segment with requirement signals and no offer signal discards its
+ * candidates (a pure restatement of the tender). A segment with no
+ * requirement signal scores by bonuses, as before. A MIXED segment
+ * (requirement AND offer signals) is resolved per candidate: the
+ * candidate's own comma clause decides first (offer clause keeps it,
+ * requirement clause discards it); if the clause is ambiguous (both
+ * signals, or neither), the nearest cue inside the segment decides, with
+ * ties going to requirement (conservative: when in doubt, do not let a
+ * restated requirement compete as an offer).
+ */
+function scorePowerCandidate(
+  segment: string,
+  localStart: number,
+  localEnd: number
+): { score: number; discarded: boolean } {
+  if (!REQUIREMENT_CONTEXT_REGEX.test(segment)) {
+    return { score: powerBonusScore(segment), discarded: false };
+  }
+  if (!OFFER_CONTEXT_REGEX.test(segment)) {
+    return { score: -1000, discarded: true };
+  }
+  const clause = clauseAround(segment, localStart, localEnd);
+  const clauseIsRequirement = REQUIREMENT_CONTEXT_REGEX.test(clause);
+  const clauseIsOffer = OFFER_CONTEXT_REGEX.test(clause);
+  let discarded: boolean;
+  if (clauseIsRequirement !== clauseIsOffer) {
+    discarded = clauseIsRequirement;
+  } else {
+    const requirementDistance = nearestCueDistance(
+      segment,
+      localStart,
+      localEnd,
+      REQUIREMENT_CUE_REGEX_G
+    );
+    const offerDistance = nearestCueDistance(
+      segment,
+      localStart,
+      localEnd,
+      OFFER_CUE_REGEX_G
+    );
+    discarded = offerDistance >= requirementDistance;
+  }
+  return discarded
+    ? { score: -1000, discarded: true }
+    : { score: powerBonusScore(segment), discarded: false };
 }
 
 interface PowerSelection {
@@ -155,7 +243,12 @@ function selectPower(rawText: string): PowerSelection | null {
       continue;
     }
     const segment = segmentAround(sourceText, match.index);
-    const { score, discarded } = scorePowerSegment(segment.text);
+    const localStart = match.index - segment.start;
+    const { score, discarded } = scorePowerCandidate(
+      segment.text,
+      localStart,
+      localStart + match[0].length
+    );
     const unitRaw = match[2].toLowerCase();
     candidates.push({
       powerValue: value,
