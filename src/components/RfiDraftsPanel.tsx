@@ -16,7 +16,7 @@ interface RfiDraftsPanelProps {
   onCopyDraft: (draft: RfiDraft) => Promise<void>;
 }
 
-const RFI_PAGE_SIZE = 15;
+const RFI_PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
 
 export function RfiDraftsPanel({
   drafts,
@@ -26,6 +26,7 @@ export function RfiDraftsPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(10);
 
   const filteredDrafts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -41,15 +42,15 @@ export function RfiDraftsPanel({
   }, [drafts, searchQuery]);
 
   const totalCount = filteredDrafts.length;
-  const totalPages = Math.max(1, Math.ceil(totalCount / RFI_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery, drafts.length]);
+  }, [searchQuery, drafts.length, pageSize]);
 
   const safePage = Math.min(page, totalPages);
-  const startIndex = (safePage - 1) * RFI_PAGE_SIZE;
-  const endIndex = Math.min(startIndex + RFI_PAGE_SIZE, totalCount);
+  const startIndex = (safePage - 1) * pageSize;
+  const endIndex = Math.min(startIndex + pageSize, totalCount);
   const visibleDrafts = filteredDrafts.slice(startIndex, endIndex);
 
   const handleCopy = async (draft: RfiDraft) => {
@@ -187,12 +188,36 @@ export function RfiDraftsPanel({
         )}
       </div>
 
-      {totalCount > RFI_PAGE_SIZE && (
+      {totalCount > 0 && (totalCount > 10 || pageSize !== 10) && (
         <div className="pagination-bar">
           <span className="mono-tabular">
             Mostrando {startIndex + 1}–{endIndex} de {totalCount}
           </span>
           <div className="pagination-controls">
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontSize: '12px',
+                color: '#475569',
+              }}
+            >
+              <span>Ver:</span>
+              <select
+                className="select"
+                style={{ padding: '4px 8px', fontSize: '12px' }}
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                aria-label="Borradores RFI por página"
+              >
+                {RFI_PAGE_SIZE_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button
               type="button"
               className="btn"

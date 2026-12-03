@@ -15,7 +15,7 @@ interface ComparisonMatrixProps {
 
 type MatrixFilter = 'ALL' | 'COMPARABLE' | 'BLOCKED' | 'DUPLICATE' | 'WITH_GAPS';
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
 
 const FILTER_OPTIONS: Array<{ value: MatrixFilter; label: string }> = [
   { value: 'ALL', label: 'Todas' },
@@ -87,6 +87,7 @@ export function ComparisonMatrix({ quotes }: ComparisonMatrixProps) {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<MatrixFilter>('ALL');
   const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(10);
 
   const filteredQuotes = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -110,15 +111,15 @@ export function ComparisonMatrix({ quotes }: ComparisonMatrixProps) {
   }, [quotes, searchQuery, statusFilter]);
 
   const totalCount = filteredQuotes.length;
-  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery, statusFilter, quotes.length]);
+  }, [searchQuery, statusFilter, quotes.length, pageSize]);
 
   const safePage = Math.min(page, totalPages);
-  const startIndex = (safePage - 1) * PAGE_SIZE;
-  const endIndex = Math.min(startIndex + PAGE_SIZE, totalCount);
+  const startIndex = (safePage - 1) * pageSize;
+  const endIndex = Math.min(startIndex + pageSize, totalCount);
   const visibleQuotes = filteredQuotes.slice(startIndex, endIndex);
 
   const toggleRow = (id: string) => {
@@ -347,6 +348,30 @@ export function ComparisonMatrix({ quotes }: ComparisonMatrixProps) {
             : `Mostrando ${startIndex + 1}–${endIndex} de ${totalCount}`}
         </span>
         <div className="pagination-controls">
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontSize: '12px',
+              color: '#475569',
+            }}
+          >
+            <span>Ver:</span>
+            <select
+              className="select"
+              style={{ padding: '4px 8px', fontSize: '12px' }}
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+              aria-label="Filas por página en matriz"
+            >
+              {PAGE_SIZE_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             className="btn"
