@@ -228,3 +228,116 @@ describe('rfiGenerator & exporters', () => {
     expect(parsed.rfiDrafts).toHaveLength(2);
   });
 });
+
+
+describe('unstructured supplier emails (localExtractor + evaluator)', () => {
+  it('parses messy Spanish prose email with From header, years warranty, and dólares', async () => {
+    const rawEmail = `De: Ventas IberiaGen <ventas@iberiagen.es>
+Asunto: Re: Licitación grupo electrógeno 1200 kW
+
+Hola equipo de compras,
+Les confirmamos nuestra mejor oferta por el equipo C32 de 1.350 kW en régimen continuo según ISO 8528. El precio llave en mano puesto en obra es de 198.500 dólares americanos, con entrega en 12 semanas y garantía de 2 años.
+Saludos,
+Carlos Méndez | Tel: +56 9 8842 1100`;
+
+    const extracted = extractQuoteLocally(rawEmail);
+    expect(extracted.supplierName).toBe('Ventas IberiaGen');
+    expect(extracted.powerValue).toBe(1350);
+    expect(extracted.powerUnit).toBe('kW');
+    expect(extracted.ratingRegime).toBe('COP');
+    expect(extracted.priceAmount).toBe(198500);
+    expect(extracted.currency).toBe('USD');
+    expect(extracted.warrantyMonths).toBe(24);
+    expect(extracted.deliveryWeeks).toBe(12);
+
+    const [evaluated] = evaluateQuotes(
+      [
+        {
+          input: {
+            id: 'email-es',
+            label: 'Email ES',
+            rawText: rawEmail,
+            receivedAt: '2026-12-03T10:00:00.000Z',
+          },
+          extracted,
+          extractionMethod: 'LOCAL_FALLBACK',
+          canonicalHash: await computeCanonicalHash(rawEmail),
+        },
+      ],
+      DEFAULT_RFQ_PARAMETERS
+    );
+
+    expect(evaluated.status).toBe('VALID');
+    expect(evaluated.normalizedUsd).toBe(198500);
+  });
+
+  it('parses messy English prose email with €165,000, Continuous Operating Power, and missing warranty', async () => {
+    const rawEmail = `From: Alpine Power GmbH <sales@alpinepower.eu>
+Subject: Re: Generator RFQ #2026-88
+
+Hi, we can supply our AP-1280 unit rated at 1,280 kW Continuous Operating Power (ISO 8528) for €165,000 EXW Munich. Lead time is 9 weeks. No warranty is included in this base quote.
+Best, Hans`;
+
+    const extracted = extractQuoteLocally(rawEmail);
+    expect(extracted.supplierName).toBe('Alpine Power GmbH');
+    expect(extracted.powerValue).toBe(1280);
+    expect(extracted.powerUnit).toBe('kW');
+    expect(extracted.ratingRegime).toBe('COP');
+    expect(extracted.priceAmount).toBe(165000);
+    expect(extracted.currency).toBe('EUR');
+    expect(extracted.warrantyMonths).toBeNull();
+    expect(extracted.deliveryWeeks).toBe(9);
+
+    const [evaluated] = evaluateQuotes(
+      [
+        {
+          input: {
+            id: 'email-en',
+            label: 'Email EN',
+            rawText: rawEmail,
+            receivedAt: '2026-12-03T10:05:00.000Z',
+          },
+          extracted,
+          extractionMethod: 'LOCAL_FALLBACK',
+          canonicalHash: await computeCanonicalHash(rawEmail),
+        },
+      ],
+      DEFAULT_RFQ_PARAMETERS
+    );
+
+    expect(evaluated.status).toBe('VALID_WITH_GAPS');
+    expect(evaluated.normalizedUsd).toBe(181500);
+    expect(evaluated.gaps).toContain('Garantía no especificada');
+  });
+
+  it('blocks unstructured email that omits ISO 8528 rating regime (1.400 kW without COP/PRP)', async () => {
+    const rawEmail = `Hola, ofrecemos generador de 1.400 kW por USD 170,000 entrega 6 semanas, garantía 12 meses.`;
+    const extracted = extractQuoteLocally(rawEmail);
+    expect(extracted.powerValue).toBe(1400);
+    expect(extracted.powerUnit).toBe('kW');
+    expect(extracted.ratingRegime).toBe('UNKNOWN');
+
+    const [evaluated] = evaluateQuotes(
+      [
+        {
+          input: {
+            id: 'email-unknown',
+            label: 'Email Ambiguo',
+            rawText: rawEmail,
+            receivedAt: '2026-12-03T10:10:00.000Z',
+          },
+          extracted,
+          extractionMethod: 'LOCAL_FALLBACK',
+          canonicalHash: await computeCanonicalHash(rawEmail),
+        },
+      ],
+      DEFAULT_RFQ_PARAMETERS
+    );
+
+    expect(evaluated.status).toBe('NON_COMPARABLE_RATING');
+    expect(evaluated.isComparable).toBe(false);
+    expect(evaluated.gaps).toContain(
+      'Régimen ISO 8528 no especificado (se requiere kW COP)'
+    );
+  });
+});

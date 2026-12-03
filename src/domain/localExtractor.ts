@@ -131,7 +131,7 @@ function extractPriceAndCurrency(rawText: string): {
 }
 
 function extractWarrantyMonths(rawText: string): number | null {
-  if (/\b(?:sin\s+garant[ií]a|no\s+warranty|garant[ií]a\s+no\s+incluida|warranty\s+not\s+included)\b/i.test(rawText)) {
+  if (/\b(?:sin\s+garant[ií]a|no\s+incluye\s+garant[ií]a|no\s+warranty|garant[ií]a\s+no\s+incluida|warranty\s+not\s+included)\b/i.test(rawText)) {
     return null;
   }
 
@@ -223,10 +223,15 @@ export function extractQuoteLocally(rawText: string): ExtractedQuoteData {
   const warrantyMonths = extractWarrantyMonths(rawText);
   const deliveryWeeks = extractDeliveryWeeks(rawText);
 
-  const supplierName = extractLabeledField(
+  const labeledSupplier = extractLabeledField(
     rawText,
     /(?:proveedor|supplier|empresa|vendor|emisor|raz[oó]n\s+social)\s*:\s*([^\n\r]+)/i
   );
+  const emailFromSupplier = extractLabeledField(
+    rawText,
+    /(?:^|\n)\s*(?:from|de)\s*:\s*([^\n\r<]+?)(?:\s*<[^>]+>)?\s*(?:\n|$)/i
+  );
+  const supplierName = labeledSupplier ?? emailFromSupplier;
   const quoteCode = extractLabeledField(
     rawText,
     /(?:cotizaci[oó]n|oferta|quote(?:\s+(?:no|code|ref|#))?|ref(?:erencia)?|c[oó]digo)\s*[:#]?\s*([A-Z0-9][A-Z0-9\-_/]{2,})/i
