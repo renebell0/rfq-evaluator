@@ -107,6 +107,8 @@ export default function App() {
   const [auditLog, setAuditLog] = useState<AuditEvent[]>([]);
   const [isReady, setIsReady] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [quoteModalOpen, setQuoteModalOpen] = useState(false);
+  const [exportConfirmMode, setExportConfirmMode] = useState<'MD' | 'JSON' | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetMode, setResetMode] = useState<'CLEAN' | 'BASE_CASE'>('CLEAN');
   const [fxStatus, setFxStatus] = useState<FxStatus>('MANUAL');
@@ -500,6 +502,24 @@ export default function App() {
     );
   };
 
+  const handleConfirmExport = () => {
+    const mode = exportConfirmMode;
+    setExportConfirmMode(null);
+    if (mode === 'MD') {
+      handleExportMarkdown();
+      setLastNotice({
+        kind: 'valid',
+        text: `Reporte Markdown (.md) descargado (${evaluatedQuotes.length} cotizaciones) y registrado en auditoría.`,
+      });
+    } else if (mode === 'JSON') {
+      handleExportJson();
+      setLastNotice({
+        kind: 'valid',
+        text: `Respaldo técnico JSON (.json) descargado (${evaluatedQuotes.length} cotizaciones) y registrado en auditoría.`,
+      });
+    }
+  };
+
   const handleConfirmReset = () => {
     const selectedMode = resetMode;
     setResetConfirmOpen(false);
@@ -536,10 +556,39 @@ export default function App() {
     <div className="app-shell">
       <main className="app-container">
         <HeaderBar
-          onExportMarkdown={handleExportMarkdown}
-          onExportJson={handleExportJson}
+          onOpenNewQuote={() => setQuoteModalOpen(true)}
+          onExportMarkdown={() => setExportConfirmMode('MD')}
+          onExportJson={() => setExportConfirmMode('JSON')}
           onResetBaseCase={() => setResetConfirmOpen(true)}
         />
+
+        {lastNotice && (
+          <div
+            className={`notice-bar ${
+              lastNotice.kind === 'warn'
+                ? 'notice-bar-warn'
+                : lastNotice.kind === 'valid'
+                  ? 'notice-bar-valid'
+                  : ''
+            }`}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+            }}
+            role="status"
+          >
+            <span>{lastNotice.text}</span>
+            <button
+              type="button"
+              className="btn-link"
+              onClick={() => setLastNotice(null)}
+            >
+              Ocultar
+            </button>
+          </div>
+        )}
 
         <RfqParametersBar
           params={params}
@@ -562,16 +611,55 @@ export default function App() {
 
           <AuditTrailPanel events={auditLog} />
         </div>
-
-        <QuoteInputForm
-          nextDefaultLabel={nextDefaultLabel}
-          isSubmitting={isSubmitting}
-          batchProgress={batchProgress}
-          lastNotice={lastNotice}
-          onSubmitQuote={handleSubmitQuote}
-          onSubmitBatch={handleSubmitBatch}
-        />
       </main>
+
+      {quoteModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSubmitting) {
+              setQuoteModalOpen(false);
+            }
+          }}
+        >
+          <QuoteInputForm
+            nextDefaultLabel={nextDefaultLabel}
+            isSubmitting={isSubmitting}
+            batchProgress={batchProgress}
+            lastNotice={lastNotice}
+            onSubmitQuote={handleSubmitQuote}
+            onSubmitBatch={handleSubmitBatch}
+            onClose={() => {
+              if (!isSubmitting) {
+                setQuoteModalOpen(false);
+              }
+            }}
+          />
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={exportConfirmMode !== null}
+        title={
+          exportConfirmMode === 'MD'
+            ? 'Confirmar exportación Markdown (.md)'
+            : 'Confirmar exportación técnica JSON (.json)'
+        }
+        description={
+          exportConfirmMode === 'MD'
+            ? `Se generará y descargará un reporte gerencial en Markdown con ${evaluatedQuotes.length} cotizaciones evaluadas, ${rfiDrafts.length} borradores RFI y ${auditLog.length} eventos de auditoría.`
+            : `Se generará y descargará un archivo JSON estructurado con ${evaluatedQuotes.length} cotizaciones (incluyendo sourceExcerpt y huellas SHA-256), ${rfiDrafts.length} borradores RFI y ${auditLog.length} eventos de auditoría.`
+        }
+        confirmLabel={
+          exportConfirmMode === 'MD'
+            ? 'Sí, exportar .md'
+            : 'Sí, exportar .json'
+        }
+        cancelLabel="Cancelar"
+        onConfirm={handleConfirmExport}
+        onCancel={() => setExportConfirmMode(null)}
+      />
 
       <ConfirmDialog
         open={resetConfirmOpen}

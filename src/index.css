@@ -1008,3 +1008,81 @@ body {
   color: var(--text-secondary);
   margin-top: 2px;
 }
+
+/* ==========================================================================
+   Modernized Quote Input Modal & Textarea
+   ========================================================================== */
+
+.modal-card-wide {
+  max-width: 680px;
+  width: 100%;
+}
+
+.ingest-top-grid {
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) 1fr;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.textarea-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.btn-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1d4ed8;
+  cursor: pointer;
+}
+
+.btn-link:hover {
+  text-decoration: underline;
+}
+
+.btn-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.textarea-modern {
+  width: 100%;
+  min-height: 156px;
+  padding: 12px 14px;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  resize: vertical;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.textarea-modern:focus {
+  outline: none;
+  background-color: var(--bg-page);
+  border-color: var(--text-primary);
+  box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.08);
+}
+
+.textarea-modern::placeholder {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .ingest-top-grid {
+    grid-template-columns: 1fr;
+  }
+}

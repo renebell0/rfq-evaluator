@@ -1,12 +1,14 @@
-import { FileJson, FileText, RotateCcw } from 'lucide-react';
+import { FileJson, FilePlus2, FileText, RotateCcw } from 'lucide-react';
 
 interface HeaderBarProps {
+  onOpenNewQuote: () => void;
   onExportMarkdown: () => void;
   onExportJson: () => void;
   onResetBaseCase: () => void;
 }
 
 export function HeaderBar({
+  onOpenNewQuote,
   onExportMarkdown,
   onExportJson,
   onResetBaseCase,
@@ -22,6 +24,15 @@ export function HeaderBar({
       </div>
 
       <div className="header-actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={onOpenNewQuote}
+          title="Ingresar nueva cotización individual o lote (.txt / .json)"
+        >
+          <FilePlus2 size={14} />
+          Nueva cotización
+        </button>
         <button
           type="button"
           className="btn"

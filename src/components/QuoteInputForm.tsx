@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { FilePlus2, Loader2, Upload } from 'lucide-react';
+import { FilePlus2, Loader2, Sparkles, Upload, X } from 'lucide-react';
 
 export interface BatchInputItem {
   label?: string;
@@ -13,7 +13,15 @@ interface QuoteInputFormProps {
   lastNotice: { kind: 'info' | 'warn' | 'valid'; text: string } | null;
   onSubmitQuote: (label: string, rawText: string) => Promise<void>;
   onSubmitBatch: (items: BatchInputItem[], sourceDescription: string) => Promise<void>;
+  onClose?: () => void;
 }
+
+const SAMPLE_QUOTE_TEXT = `Proveedor: PowerCore Systems
+Cotización: PC-2026-310
+Potencia: 1.300 kW COP (ISO 8528)
+Precio: GBP 142,000
+Garantía: 24 meses
+Entrega: 9 semanas`;
 
 const PRESET_LABELS = [
   'Oferta D',
@@ -65,6 +73,7 @@ export function QuoteInputForm({
   lastNotice,
   onSubmitQuote,
   onSubmitBatch,
+  onClose,
 }: QuoteInputFormProps) {
   const [labelMode, setLabelMode] = useState<string>('auto');
   const [customLabel, setCustomLabel] = useState<string>('');
@@ -102,6 +111,7 @@ export function QuoteInputForm({
     setRawText('');
     setCustomLabel('');
     setLabelMode('auto');
+    onClose?.();
   };
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -130,6 +140,7 @@ export function QuoteInputForm({
           `Archivo ${file.name} (${chunks.length} ítems)`,
         );
       }
+      onClose?.();
     } catch (err) {
       setFileError(
         err instanceof Error
@@ -149,26 +160,34 @@ export function QuoteInputForm({
       : 0;
 
   return (
-    <section className="panel" aria-label="Ingresar nueva cotización">
+    <section
+      className={onClose ? 'modal-card modal-card-wide' : 'panel'}
+      aria-label="Ingresar nueva cotización"
+    >
       <div className="panel-header">
-        <h2 className="panel-title">
-          <FilePlus2 size={14} />
-          Ingestión de Nueva Cotización
-        </h2>
-        <span className="panel-subtitle">
-          Individual, pegado múltiple separado por --- o importación masiva .txt / .json
-        </span>
+        <div>
+          <h2 className="panel-title">
+            <FilePlus2 size={14} />
+            Nueva Cotización / Carga en Lote
+          </h2>
+          <span className="panel-subtitle">
+            Pega un correo o cotización, separa múltiples con --- o importa .txt / .json
+          </span>
+        </div>
+        {onClose && (
+          <button
+            type="button"
+            className="modal-close"
+            onClick={onClose}
+            aria-label="Cerrar"
+          >
+            <X size={16} />
+          </button>
+        )}
       </div>
 
       <form className="panel-body" onSubmit={handleSubmit}>
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(200px, 260px) 1fr',
-            gap: '12px',
-            marginBottom: '12px',
-          }}
-        >
+        <div className="ingest-top-grid">
           <label className="param-field">
             <span className="param-label">Etiqueta / Referencia</span>
             <select
@@ -218,15 +237,26 @@ export function QuoteInputForm({
           )}
         </div>
 
-        <label className="param-field" style={{ marginBottom: '12px' }}>
-          <span className="param-label">
-            Texto libre de cotización / correo (usa --- en línea aparte para múltiples ofertas)
-          </span>
+        <label className="param-field" style={{ marginBottom: '14px' }}>
+          <div className="textarea-label-row">
+            <span className="param-label">
+              Texto de cotización o correo (usa --- en línea aparte para múltiples ofertas)
+            </span>
+            <button
+              type="button"
+              className="btn-link"
+              disabled={isSubmitting}
+              onClick={() => setRawText(SAMPLE_QUOTE_TEXT)}
+            >
+              <Sparkles size={12} />
+              Cargar ejemplo
+            </button>
+          </div>
           <textarea
-            className="textarea mono"
-            rows={4}
+            className="textarea-modern"
+            rows={7}
             placeholder={
-              'Ejemplo:\nProveedor: PowerCore Systems\nCotización: PC-2026-310\nPotencia: 1.300 kW COP\nPrecio: GBP 142,000\nGarantía: 24 meses\nEntrega: 9 semanas'
+              'Pega aquí el correo o texto libre del proveedor...\n\nEjemplo:\nProveedor: PowerCore Systems · Cotización: PC-2026-310\nPotencia: 1.300 kW COP · Precio: GBP 142,000 · Garantía: 24 meses · Entrega: 9 semanas'
             }
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
