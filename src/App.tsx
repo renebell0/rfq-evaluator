@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AuditTrailPanel } from './components/AuditTrailPanel.tsx';
 import { ComparisonMatrix } from './components/ComparisonMatrix.tsx';
+import { ConfirmDialog } from './components/ConfirmDialog.tsx';
 import { HeaderBar } from './components/HeaderBar.tsx';
 import { QuoteInputForm } from './components/QuoteInputForm.tsx';
 import { RfiDraftsPanel } from './components/RfiDraftsPanel.tsx';
@@ -120,6 +121,7 @@ export default function App() {
   const [auditLog, setAuditLog] = useState<AuditEvent[]>([]);
   const [isReady, setIsReady] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [lastNotice, setLastNotice] = useState<{
     kind: 'info' | 'warn' | 'valid';
     text: string;
@@ -337,12 +339,13 @@ export default function App() {
     );
   };
 
-  const handleResetBaseCase = () => {
+  const handleConfirmResetBaseCase = () => {
     try {
       globalThis.localStorage.removeItem(STORAGE_KEY);
     } catch {
       // Ignore
     }
+    setResetDialogOpen(false);
     void initializeBaseCase('Restauración limpia al caso base (A, B, C, A2)');
   };
 
@@ -364,20 +367,13 @@ export default function App() {
         <HeaderBar
           onExportMarkdown={handleExportMarkdown}
           onExportJson={handleExportJson}
-          onResetBaseCase={handleResetBaseCase}
+          onResetBaseCase={() => setResetDialogOpen(true)}
         />
 
         <RfqParametersBar
           params={params}
           quotes={evaluatedQuotes}
           onParamsChange={handleParamsChange}
-        />
-
-        <QuoteInputForm
-          nextDefaultLabel={nextDefaultLabel}
-          isSubmitting={isSubmitting}
-          lastNotice={lastNotice}
-          onSubmitQuote={handleSubmitQuote}
         />
 
         <ComparisonMatrix quotes={evaluatedQuotes} />
@@ -391,6 +387,23 @@ export default function App() {
 
           <AuditTrailPanel events={auditLog} />
         </div>
+
+        <QuoteInputForm
+          nextDefaultLabel={nextDefaultLabel}
+          isSubmitting={isSubmitting}
+          lastNotice={lastNotice}
+          onSubmitQuote={handleSubmitQuote}
+        />
+
+        <ConfirmDialog
+          open={resetDialogOpen}
+          title="Restaurar caso base (A, B, C, A2)"
+          description="Esta acción descartará las cotizaciones añadidas manualmente, las ediciones de parámetros o borradores RFI y el historial actual, restaurando la licitación base."
+          confirmLabel="Confirmar restauración"
+          cancelLabel="Cancelar"
+          onConfirm={handleConfirmResetBaseCase}
+          onCancel={() => setResetDialogOpen(false)}
+        />
       </main>
     </div>
   );

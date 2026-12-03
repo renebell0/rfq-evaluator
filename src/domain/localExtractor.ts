@@ -203,7 +203,7 @@ function extractSourceExcerpt(rawText: string): string {
     .filter((line) => line.length > 0);
 
   const relevantLine = lines.find(
-    (line) => /(\d[\d.,]*\s*(?:kVA|kW))|(?:USD|EUR|GBP|€|\$|£)/i.test(line)
+    (line) => /(\d[\d.,]*\s*(?:kVA|kW)\b)|(?:\b(?:USD|EUR|GBP)\b|€|\$|£)/i.test(line)
   );
 
   const candidate = relevantLine ?? lines[0] ?? trimmed;

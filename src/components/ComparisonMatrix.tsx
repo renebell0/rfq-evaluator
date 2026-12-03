@@ -131,7 +131,22 @@ export function ComparisonMatrix({ quotes }: ComparisonMatrixProps) {
                       {formatOriginalPrice(quote)}
                     </td>
                     <td className="align-right mono-tabular" style={{ fontWeight: 600 }}>
-                      {isDuplicate ? 'Excluida' : formatUsd(quote.normalizedUsd)}
+                      {isDuplicate ? (
+                        <span style={{ color: '#64748b', fontWeight: 500 }}>
+                          Excluida
+                        </span>
+                      ) : quote.isComparable ? (
+                        formatUsd(quote.normalizedUsd)
+                      ) : (
+                        <span
+                          style={{ color: '#64748b', fontWeight: 400 }}
+                          title="Excluida del ranking por bloqueo técnico ISO 8528"
+                        >
+                          {quote.normalizedUsd !== null
+                            ? `(${formatUsd(quote.normalizedUsd)})`
+                            : '—'}
+                        </span>
+                      )}
                     </td>
                     <td>
                       <span className={getStatusBadgeClass(quote.status)}>
