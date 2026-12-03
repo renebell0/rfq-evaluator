@@ -328,17 +328,25 @@ export default function App() {
       setRecords(nextRecords);
 
       if (result.isDuplicate) {
+        const isFieldsDuplicate = result.duplicateKind === 'FIELDS';
         setAuditLog((prev) => [
           createAuditEvent(
             'DUPLICATE_DETECTED',
-            `${label} excluida como duplicado de ${result.duplicateOfLabel ?? 'oferta previa'}`,
-            `SHA-256 ${result.canonicalHash.slice(0, 16)}… · Sin llamada a IA`,
+            isFieldsDuplicate
+              ? `${label} excluida como duplicado por campos de ${result.duplicateOfLabel ?? 'oferta previa'} (reenvío)`
+              : `${label} excluida como duplicado de ${result.duplicateOfLabel ?? 'oferta previa'}`,
+            isFieldsDuplicate
+              ? (result.fallbackReason ??
+                'Campos extraídos coincidentes con la oferta original')
+              : `SHA-256 ${result.canonicalHash.slice(0, 16)}… · Sin llamada a IA`,
           ),
           ...prev,
         ]);
         setLastNotice({
           kind: 'warn',
-          text: `Duplicado detectado: ${label} coincide exactamente con ${result.duplicateOfLabel ?? 'una oferta previa'} (excluida del ranking, $0 IA).`,
+          text: isFieldsDuplicate
+            ? `Duplicado detectado: ${label} repite los campos extraídos de ${result.duplicateOfLabel ?? 'una oferta previa'} (reenvío con texto modificado); excluida del ranking.`
+            : `Duplicado detectado: ${label} coincide exactamente con ${result.duplicateOfLabel ?? 'una oferta previa'} (excluida del ranking, $0 IA).`,
         });
       } else {
         setAuditLog((prev) => [
@@ -404,6 +412,9 @@ export default function App() {
           createAuditEvent(
             'DUPLICATE_DETECTED',
             `${summary.duplicateCount} duplicados excluidos automáticamente en el lote ($0 IA)`,
+            summary.fieldsDuplicateCount > 0
+              ? `${summary.duplicateCount - summary.fieldsDuplicateCount} por huella de texto · ${summary.fieldsDuplicateCount} por campos (reenvíos)`
+              : undefined,
           ),
         );
       }

@@ -1,4 +1,8 @@
-import { computeCanonicalHash } from '../domain/fingerprint.ts';
+import {
+  computeCanonicalHash,
+  computeFieldsFingerprint,
+  textsAreNearDuplicates,
+} from '../domain/fingerprint.ts';
 import { extractQuoteLocally } from '../domain/localExtractor.ts';
 import type {
   ExtractedQuoteData,
@@ -13,8 +17,12 @@ export interface IngestibleQuoteRecord {
   canonicalHash: string;
 }
 
+/** How a duplicate was detected: exact text hash, or extracted-fields match (forward / re-send, I-3). */
+export type DuplicateKind = 'TEXT' | 'FIELDS';
+
 export interface QuoteIngestionResult extends IngestibleQuoteRecord {
   isDuplicate: boolean;
+  duplicateKind: DuplicateKind | null;
   duplicateOfLabel: string | null;
   fallbackReason: string | null;
 }
@@ -37,8 +45,35 @@ export interface BatchIngestionSummary {
   results: QuoteIngestionResult[];
   ingestedCount: number;
   duplicateCount: number;
+  /** Subset of duplicateCount detected by extracted-fields match (forwards), not by text hash. */
+  fieldsDuplicateCount: number;
   aiEdgeCount: number;
   localFallbackCount: number;
+}
+
+/**
+ * Finds a previously ingested record that the given extraction identifies as
+ * the same quote by FIELDS (I-3): identical fields fingerprint AND near-
+ * duplicate body text. Returns null when there is no such record.
+ */
+function findFieldsDuplicate(
+  extracted: ExtractedQuoteData,
+  rawText: string,
+  candidates: IngestibleQuoteRecord[],
+): IngestibleQuoteRecord | null {
+  const fingerprint = computeFieldsFingerprint(extracted);
+  if (fingerprint === null) {
+    return null;
+  }
+  for (const record of candidates) {
+    if (computeFieldsFingerprint(record.extracted) !== fingerprint) {
+      continue;
+    }
+    if (textsAreNearDuplicates(rawText, record.input.rawText)) {
+      return record;
+    }
+  }
+  return null;
 }
 
 interface EdgeExtractResponse {
@@ -151,6 +186,7 @@ export async function ingestQuoteText(params: {
       extractionMethod: 'LOCAL_FALLBACK',
       canonicalHash,
       isDuplicate: true,
+      duplicateKind: 'TEXT',
       duplicateOfLabel: existingMatch.input.label,
       fallbackReason:
         'Duplicado detectado por huella canónica SHA-256 previa (omitiendo /api/extract).',
@@ -159,12 +195,33 @@ export async function ingestQuoteText(params: {
 
   const extraction = await extractViaEdgeWithFallback(rawText);
 
+  // Casi-duplicado (I-3): el texto difiere (reenvío con líneas añadidas)
+  // pero los campos extraídos y el cuerpo coinciden con una oferta previa.
+  const fieldsMatch = findFieldsDuplicate(
+    extraction.extracted,
+    rawText,
+    existingRecords,
+  );
+  if (fieldsMatch) {
+    return {
+      input,
+      extracted: fieldsMatch.extracted,
+      extractionMethod: extraction.extractionMethod,
+      canonicalHash,
+      isDuplicate: true,
+      duplicateKind: 'FIELDS',
+      duplicateOfLabel: fieldsMatch.input.label,
+      fallbackReason: `Duplicado por campos de ${fieldsMatch.input.label}: campos extraídos coincidentes y cuerpo equivalente pese a huella de texto distinta (reenvío).`,
+    };
+  }
+
   return {
     input,
     extracted: extraction.extracted,
     extractionMethod: extraction.extractionMethod,
     canonicalHash,
     isDuplicate: false,
+    duplicateKind: null,
     duplicateOfLabel: null,
     fallbackReason: extraction.fallbackReason,
   };
@@ -193,9 +250,42 @@ export async function ingestQuotesBatch(
     }
   }
 
+  // Fields-fingerprint index (I-3): fingerprint -> records with that
+  // fingerprint, so near-duplicate lookup stays O(1) amortized and the
+  // text-overlap check only runs against same-fingerprint candidates.
+  const seenByFields = new Map<string, IngestibleQuoteRecord[]>();
+  const registerFieldsRecord = (record: IngestibleQuoteRecord) => {
+    const fingerprint = computeFieldsFingerprint(record.extracted);
+    if (fingerprint === null) {
+      return;
+    }
+    const entries = seenByFields.get(fingerprint) ?? [];
+    entries.push(record);
+    seenByFields.set(fingerprint, entries);
+  };
+  for (const record of existingRecords) {
+    registerFieldsRecord(record);
+  }
+  const findBatchFieldsDuplicate = (
+    extracted: ExtractedQuoteData,
+    rawText: string,
+  ): IngestibleQuoteRecord | null => {
+    const fingerprint = computeFieldsFingerprint(extracted);
+    if (fingerprint === null) {
+      return null;
+    }
+    for (const record of seenByFields.get(fingerprint) ?? []) {
+      if (textsAreNearDuplicates(rawText, record.input.rawText)) {
+        return record;
+      }
+    }
+    return null;
+  };
+
   const results: QuoteIngestionResult[] = [];
   let ingestedCount = 0;
   let duplicateCount = 0;
+  let fieldsDuplicateCount = 0;
   let aiEdgeCount = 0;
   let localFallbackCount = 0;
 
@@ -235,19 +325,44 @@ export async function ingestQuotesBatch(
           extractionMethod: 'LOCAL_FALLBACK',
           canonicalHash,
           isDuplicate: true,
+          duplicateKind: 'TEXT',
           duplicateOfLabel: existing.input.label,
           fallbackReason:
             'Duplicado detectado por huella canónica SHA-256 (O(1) Map).',
+        };
+        continue;
+      }
+
+      // Casi-duplicado (I-3) dentro del lote o contra registros previos:
+      // se compara con la extracción local determinista del candidato.
+      const localExtracted = extractQuoteLocally(item.rawText);
+      const fieldsMatch = findBatchFieldsDuplicate(localExtracted, item.rawText);
+      if (fieldsMatch) {
+        duplicateCount += 1;
+        fieldsDuplicateCount += 1;
+        // Point this text hash at the original so an exact copy of the
+        // forward is later caught by the text path against the original.
+        seenByHash.set(canonicalHash, fieldsMatch);
+        chunkResults[i] = {
+          input,
+          extracted: fieldsMatch.extracted,
+          extractionMethod: 'LOCAL_FALLBACK',
+          canonicalHash,
+          isDuplicate: true,
+          duplicateKind: 'FIELDS',
+          duplicateOfLabel: fieldsMatch.input.label,
+          fallbackReason: `Duplicado por campos de ${fieldsMatch.input.label}: campos extraídos coincidentes y cuerpo equivalente pese a huella de texto distinta (reenvío, lote).`,
         };
       } else {
         // Reserve hash immediately so duplicates within the same chunk are caught
         const placeholder: IngestibleQuoteRecord = {
           input,
-          extracted: extractQuoteLocally(item.rawText),
+          extracted: localExtracted,
           extractionMethod: 'LOCAL_FALLBACK',
           canonicalHash,
         };
         seenByHash.set(canonicalHash, placeholder);
+        registerFieldsRecord(placeholder);
         uniquePending.push({ indexInChunk: i, item, canonicalHash });
       }
     }
@@ -273,6 +388,7 @@ export async function ingestQuotesBatch(
             extractionMethod: extraction.extractionMethod,
             canonicalHash: entry.canonicalHash,
             isDuplicate: false,
+            duplicateKind: null,
             duplicateOfLabel: null,
             fallbackReason: extraction.fallbackReason,
           };
@@ -293,6 +409,7 @@ export async function ingestQuotesBatch(
         chunkResults[entry.indexInChunk] = {
           ...reserved,
           isDuplicate: false,
+          duplicateKind: null,
           duplicateOfLabel: null,
           fallbackReason: null,
         };
@@ -313,6 +430,7 @@ export async function ingestQuotesBatch(
     results,
     ingestedCount,
     duplicateCount,
+    fieldsDuplicateCount,
     aiEdgeCount,
     localFallbackCount,
   };

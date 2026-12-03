@@ -1,3 +1,7 @@
+import {
+  computeFieldsFingerprint,
+  textsAreNearDuplicates,
+} from './fingerprint.ts';
 import type {
   CurrencyCode,
   EvaluatedQuote,
@@ -130,13 +134,18 @@ function classifyQuote(
 
 /**
  * Deterministic RFQ evaluation engine enforcing ISO 8528 strict rating checks,
- * SHA-256 canonical deduplication, FX normalization, gap detection, and ranking.
+ * SHA-256 canonical deduplication (plus extracted-fields near-duplicate
+ * detection for forwards, I-3), FX normalization, gap detection, and ranking.
  */
 export function evaluateQuotes(
   quotes: QuoteEvaluationInput[],
   params: RfqParameters
 ): EvaluatedQuote[] {
   const seenHashes = new Map<string, { id: string; label: string }>();
+  const seenFields = new Map<
+    string,
+    Array<{ id: string; label: string; rawText: string }>
+  >();
 
   const evaluated: EvaluatedQuote[] = quotes.map((item) => {
     const existing = seenHashes.get(item.canonicalHash);
@@ -160,10 +169,52 @@ export function evaluateQuotes(
       };
     }
 
+    // Casi-duplicados (I-3): la huella de texto difiere (reenvío con líneas
+    // añadidas: encabezado de reenvío, firma nueva), pero los campos
+    // extraídos coinciden con una oferta previa Y el cuerpo del texto es
+    // el mismo (contención de tokens alta). Ambas condiciones son
+    // necesarias: hay ofertas genuinamente distintas que comparten todos
+    // los valores extraídos y no deben colapsar.
+    const fieldsFingerprint = computeFieldsFingerprint(item.extracted);
+    if (fieldsFingerprint !== null) {
+      const candidates = seenFields.get(fieldsFingerprint) ?? [];
+      const fieldsMatch = candidates.find((candidate) =>
+        textsAreNearDuplicates(item.input.rawText, candidate.rawText)
+      );
+      if (fieldsMatch) {
+        return {
+          id: item.input.id,
+          label: item.input.label,
+          rawText: item.input.rawText,
+          receivedAt: item.input.receivedAt,
+          extractionMethod: item.extractionMethod,
+          canonicalHash: item.canonicalHash,
+          duplicateOfId: fieldsMatch.id,
+          duplicateOfLabel: fieldsMatch.label,
+          extracted: item.extracted,
+          normalizedUsd: null,
+          status: 'DUPLICATE_EXCLUDED',
+          statusReason: `Duplicado por campos de ${fieldsMatch.label}: la huella de texto difiere (reenvío con líneas añadidas), pero los campos extraídos y el cuerpo coinciden con la oferta original. Excluida del ranking.`,
+          gaps: [],
+          isComparable: false,
+          rank: null,
+        };
+      }
+    }
+
     seenHashes.set(item.canonicalHash, {
       id: item.input.id,
       label: item.input.label,
     });
+    if (fieldsFingerprint !== null) {
+      const entries = seenFields.get(fieldsFingerprint) ?? [];
+      entries.push({
+        id: item.input.id,
+        label: item.input.label,
+        rawText: item.input.rawText,
+      });
+      seenFields.set(fieldsFingerprint, entries);
+    }
 
     const gaps = collectGaps(item.extracted, params);
     const { status, statusReason, isComparable } = classifyQuote(
