@@ -46,12 +46,22 @@ export function parseLocalizedNumber(raw: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+function stripEmailSubjectLines(rawText: string): string {
+  return rawText
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(?:subject|asunto)\s*:/i.test(line))
+    .join('\n');
+}
+
 function extractPower(rawText: string): {
   powerValue: number | null;
   powerUnit: PowerUnit | null;
 } {
+  const bodyText = stripEmailSubjectLines(rawText);
   const regex = /(\d[\d.,]*)\s*(kVA|kW)\b/gi;
-  const matches = Array.from(rawText.matchAll(regex));
+  const bodyMatches = Array.from(bodyText.matchAll(regex));
+  const matches =
+    bodyMatches.length > 0 ? bodyMatches : Array.from(rawText.matchAll(regex));
   if (matches.length === 0) {
     return { powerValue: null, powerUnit: null };
   }
@@ -202,9 +212,16 @@ function extractSourceExcerpt(rawText: string): string {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-  const relevantLine = lines.find(
-    (line) => /(\d[\d.,]*\s*(?:kVA|kW)\b)|(?:\b(?:USD|EUR|GBP)\b|€|\$|£)/i.test(line)
+  const nonHeaderLines = lines.filter(
+    (line) => !/^\s*(?:from|de|to|para|subject|asunto|cc)\s*:/i.test(line)
   );
+  const relevantLine =
+    nonHeaderLines.find((line) =>
+      /(\d[\d.,]*\s*(?:kVA|kW)\b)|(?:\b(?:USD|EUR|GBP)\b|€|\$|£)/i.test(line)
+    ) ??
+    lines.find((line) =>
+      /(\d[\d.,]*\s*(?:kVA|kW)\b)|(?:\b(?:USD|EUR|GBP)\b|€|\$|£)/i.test(line)
+    );
 
   const candidate = relevantLine ?? lines[0] ?? trimmed;
   if (candidate.length <= 220) {
