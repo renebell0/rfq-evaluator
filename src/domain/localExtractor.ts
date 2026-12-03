@@ -179,18 +179,81 @@ function selectPower(rawText: string): PowerSelection | null {
   return pool[0];
 }
 
+/**
+ * Negation cues may sit several words before the token they deny
+ * ("no es un equipo ESP", "no corresponde a PRP", "not a COP unit"), so a
+ * fixed-width look-behind is not enough (battery group F1).
+ */
+const NEGATION_CUE_REGEX =
+  /\b(?:no\s+es|no\s+corresponde\s+a|no\s+se\s+trata\s+de|not)\b/gi;
+/**
+ * Contrast cues: the token right after them describes OTHER equipment, not
+ * the offered unit ("a diferencia de las configuraciones en PRP… esta unidad
+ * está dimensionada en régimen COP") (battery group F4).
+ */
+const CONTRAST_CUE_REGEX =
+  /\b(?:a\s+diferencia\s+de|en\s+contraste\s+con|frente\s+a)\b/gi;
+const ANY_REGIME_TOKEN_REGEX = /\b(?:COP|PRP|ESP|LTP)\b/i;
+
+/** Text of the current sentence (up to `index`), for cue scoping. */
+function sentencePrefixBefore(text: string, index: number): string {
+  const before = text.slice(0, index);
+  const boundary = Math.max(
+    before.lastIndexOf('. '),
+    before.lastIndexOf('.\n'),
+    before.lastIndexOf(';'),
+    before.lastIndexOf('\n'),
+    before.lastIndexOf('!'),
+    before.lastIndexOf('?')
+  );
+  return before.slice(boundary + 1);
+}
+
+/** Text of the current clause (after the last comma) of the sentence. */
+function clausePrefixBefore(text: string, index: number): string {
+  const sentence = sentencePrefixBefore(text, index);
+  const comma = sentence.lastIndexOf(',');
+  return comma >= 0 ? sentence.slice(comma + 1) : sentence;
+}
+
+/**
+ * A regime token is backgrounded when a cue precedes it — a negation cue in
+ * its sentence, or a contrast cue in its clause — and no other regime token
+ * sits between the cue and this token. If another token does intervene, this
+ * token is the affirmed alternative instead: "no es un equipo ESP sino COP",
+ * "a diferencia de… PRP, esta unidad es COP".
+ */
+function isBackgroundedRegimeToken(text: string, tokenIndex: number): boolean {
+  const scopes: Array<{ prefix: string; cue: RegExp }> = [
+    { prefix: sentencePrefixBefore(text, tokenIndex), cue: NEGATION_CUE_REGEX },
+    { prefix: clausePrefixBefore(text, tokenIndex), cue: CONTRAST_CUE_REGEX },
+  ];
+  for (const { prefix, cue } of scopes) {
+    let cueEnd = -1;
+    for (const match of prefix.matchAll(cue)) {
+      cueEnd = (match.index ?? 0) + match[0].length;
+    }
+    if (cueEnd < 0) {
+      continue;
+    }
+    const between = prefix.slice(cueEnd);
+    if (!ANY_REGIME_TOKEN_REGEX.test(between)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function pickExplicitRegime(text: string): PowerRatingRegime | null {
   const tokens = Array.from(text.matchAll(/\b(COP|PRP|ESP|LTP)\b/gi));
   if (tokens.length === 0) {
     return null;
   }
-  const nonNegated = tokens.filter((token) => {
-    const idx = token.index ?? 0;
-    const before = text.slice(Math.max(0, idx - 26), idx).trimEnd();
-    return !/\b(?:no\s+es|no\s+corresponde\s+a|not)$/i.test(before);
-  });
+  const affirmed = tokens.filter(
+    (token) => !isBackgroundedRegimeToken(text, token.index ?? 0)
+  );
   const chosen =
-    nonNegated.length > 0 ? nonNegated[0] : tokens[tokens.length - 1];
+    affirmed.length > 0 ? affirmed[0] : tokens[tokens.length - 1];
   return (chosen[1].toUpperCase() as PowerRatingRegime) ?? null;
 }
 
